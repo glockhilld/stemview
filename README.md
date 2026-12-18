@@ -2,6 +2,16 @@
 
 A live browser viewer for 4D-STEM data, sparse or dense.
 
+> **Set up with an AI agent.** Paste this into Claude Code, Codex, Cursor or any agent with a shell, with the
+> path to your data filled in. It installs stemview, writes a config for your data, checks it and starts the viewer:
+>
+> ```text
+> Read https://raw.githubusercontent.com/glockhilld/stemview/main/AGENT_SETUP.md and follow it to install stemview and set it up for my 4D-STEM data at /path/to/my/data
+> ```
+>
+> The instructions the agent follows are in [`AGENT_SETUP.md`](AGENT_SETUP.md); what it can do for you
+> afterwards (patterns, virtual images and strain tables without a browser) is in [`AGENTS.md`](AGENTS.md).
+
 stemview reads 4D-STEM scans stored in the sparse **raw_csr** format (as written by LiberTEM-compatible
 converters) or in dense **HDF5 / EMD** files directly from disk and lets you explore them in a web browser:
 
@@ -53,10 +63,11 @@ fails only if no dataset loads.
 ```text
 stemview serve CONFIG [CONFIG ...] [--host 127.0.0.1] [--port 9123] [--only ID ...] [--allow-host NAME ...]
                [--cache-size GB] [--cache-dir DIR]
-               [--detach] [--replace] [--pid-file PATH] [--log-file PATH] [--start-timeout S]
-stemview stop   [--port 9123 | --pid-file PATH] [--timeout S]
-stemview status [--port 9123 | --pid-file PATH]
+               [--detach] [--replace] [--pid-file PATH] [--log-file PATH] [--start-timeout S] [--json]
+stemview stop   [--port 9123 | --pid-file PATH] [--timeout S] [--json]
+stemview status [--port 9123 | --pid-file PATH] [--json]
 stemview convert-config OLD.toml OUTDIR [--force] [--allow-missing]
+stemview info | schema | dp | layer | virtual ...        # headless, JSON output: see below
 stemview --version
 ```
 
@@ -102,6 +113,25 @@ only accepts pages served by the server itself (same origin), the desktop app (`
 `http://tauri.localhost`, `https://tauri.localhost`) and clients that send no `Origin` (scripts). There is no authentication: anyone who
 can open a connection to the port (e.g. other users on the server when it listens on all interfaces) can
 read the data.
+
+## Headless use (scripts and AI agents)
+
+Everything the browser shows is also available without a server or a browser. Each command prints one JSON
+object on stdout (logs go to stderr) and can write the image as float32 `.npy` or as a `.png` to look at:
+
+```bash
+stemview info configs/scan1.toml                      # validate; shape, detector, calibration, layers, presets
+stemview schema                                       # JSON Schema of the config format and plugin options
+stemview dp configs/scan1.toml --y 50 --x 500 -o dp.png             # one pattern (add --h / --w for an ROI sum)
+stemview layer configs/scan1.toml exx -o exx.npy                    # a real-space map
+stemview virtual configs/scan1.toml --det '{"kind": "ring", "r0": 40, "r1": 90}' -o adf.png
+```
+
+`dp` also returns the plugins' tables for that pixel or region (strain, spot fits). `--det` takes the detector
+objects of the [protocol](docs/protocol-v1.md) or the name of a plugin preset, up to 8 per call; virtual images
+share the disk cache with `serve`. Errors exit with 1 and print `{"ok": false, "error": "..."}`. `serve --detach`,
+`status` and `stop` take `--json`. The same functions are importable from `stemview.headless`.
+[`AGENTS.md`](AGENTS.md) is the guide for AI agents (recipes, coordinate and unit rules, development notes).
 
 ## Features
 
@@ -272,7 +302,8 @@ locks, set `HDF5_USE_FILE_LOCKING=FALSE`.
 
 | File | Purpose |
 |---|---|
-| `src/stemview/cli.py` | command-line interface (`serve`, `stop`, `status`, `convert-config`) |
+| `src/stemview/cli.py` | command-line interface (`serve`, `stop`, `status`, `convert-config`; headless `info`, `schema`, `dp`, `layer`, `virtual`) |
+| `src/stemview/headless.py`, `render.py` | data access without a server (for scripts and AI agents); PNG output |
 | `src/stemview/daemon.py` | background servers: `serve --detach`, `stop`, `status` (pid and log files) |
 | `src/stemview/config.py` | config format v1 (pydantic models, array references), legacy conversion |
 | `src/stemview/readers/` | `Reader` protocol and registry; `raw_csr.py`, `hdf5.py`; `testing.py` (conformance check) |

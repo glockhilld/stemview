@@ -1,0 +1,118 @@
+# AGENTS.md
+
+stemview: viewer for 4D-STEM data (sparse raw_csr, dense HDF5 / EMD). Python server (tornado) + Svelte/WebGL2
+browser client + headless CLI. AI agents are first-class users: everything the browser shows is reachable from
+the command line as JSON, `.npy` and `.png`. This file is the entry point for agents; `CLAUDE.md` imports it.
+Not installed yet, or no config for the user's data: follow [`AGENT_SETUP.md`](AGENT_SETUP.md) first.
+
+## 1. Using stemview as an agent (no browser, no server)
+
+Every command below prints **exactly one JSON object on stdout**; logs and warnings go to stderr.
+
+```bash
+stemview info                      # version, protocol, installed readers / plugins
+stemview info CONFIG ...           # + per dataset: id, shape [ny, nx], sig [sy, sx], calib, layers, presets
+stemview schema                    # JSON Schema: config format v1, plugin options, detector kinds
+stemview dp CONFIG --y Y --x X [--h H --w W] [--pose K ...] [--no-inpaint] [-o OUT.npy|OUT.png]
+stemview layer CONFIG LAYER [-o OUT.npy|OUT.png]
+stemview virtual CONFIG --det '{"kind": "ring", "r0": 40, "r1": 90}' [--det ...] [-o OUT.npy|OUT.png]
+```
+
+In a source checkout prefix with `uv run` (`uv run stemview info ...`).
+
+Recipes:
+
+| Goal | Command |
+|---|---|
+| Is this config valid? Why not? | `stemview info CONFIG` → `ok`, `errors` (each `file: field: problem`); exit 1 if any |
+| Which keys may a config have? | `stemview schema` → `.config`, `.plugins.<type>`; commented examples in `examples/` |
+| Look at a diffraction pattern | `stemview dp CONFIG --y 50 --x 500 -o dp.png`, then open `dp.png` |
+| Sum of a region (ROI) | add `--h 20 --w 30` (rectangle from `(y, x)`); the whole scan = PACBED |
+| Numbers, not pictures | `-o out.npy` (float32, `numpy.load`); the JSON always has `stats` (min, max, mean, sum, nan) |
+| Strain / spot-fit values at a pixel | `stemview dp ...` → `.result.tables` (same tables as the info panel) |
+| Virtual BF / ADF image | `stemview virtual CONFIG --det '{"kind": "disk", "r1": 10}' -o bf.png` |
+| A plugin's detector preset | `--det "strain spots"` (names: `.datasets[].detectors[].name` of `info`) |
+| A map from the config or a plugin | `stemview layer CONFIG exx -o exx.png` (ids: `.datasets[].layers[].id`) |
+| Start / check / stop the web server | `stemview serve CONFIG --detach --json`, `stemview status --json`, `stemview stop --json` |
+
+Rules that prevent wrong answers:
+
+- **Coordinates**: grid `(y, x)` = scan row, column, 0-based; `shape = [ny, nx]`. Detector `(y, x)` in px with
+  integer values at pixel centres; detectors default to `calib.centre`. Rectangles are end-exclusive.
+  Out-of-range requests are errors (the WebSocket clips instead).
+- **Units**: detector lengths are px. `n` px = `n * calib.mrad_per_px` mrad = `n * calib.inv_nm_per_px` 1/nm;
+  a factor of 0 means "not calibrated", not zero.
+- **PNG is for looking, `.npy` for values.** PNGs are contrast-stretched (`render.lo`, `render.hi` in the JSON,
+  after `--scale`), small images are enlarged (`render.zoom`), NaN is magenta. Defaults: `dp` sqrt scale, gray;
+  layers their own colormap. Options: `--scale linear|sqrt|log`, `--percentile LO HI`, `--cmap`, `--zoom N`.
+- **Several detectors**: one pass over the data (max 8). `.npy` → one `(K, ny, nx)` stack; `.png` → `OUT_0.png`, ...
+- **Several datasets in CONFIG** (a directory): add `--dataset ID`.
+- **Paths in configs** are relative to the TOML file, not the working directory.
+- **Cost**: `dp` is milliseconds to seconds (a large ROI reads every frame in it). `virtual` reads the whole
+  scan: seconds to minutes; results are cached on disk (`cached: true` in the JSON; `--no-cache` to bypass).
+- **Errors**: exit 1, `{"ok": false, "error": "..."}` on stdout and `stemview: error: ...` on stderr.
+  Exit 2 = bad arguments (argparse text on stderr, nothing on stdout). `status`: 0 running, 3 not running.
+
+From Python (same functions the CLI calls; every `info` is plain JSON):
+
+```python
+from stemview.headless import open_dataset, dp, layer, virtual, save
+ds = open_dataset("configs/scan1.toml")
+img, info = dp(ds, y=50, x=500, h=1, w=1)                # (sy, sx) float32
+vimg, info = virtual(ds, [{"kind": "ring", "r0": 40, "r1": 90}])   # (K, ny, nx) float32
+save("adf.png", vimg[0], scale="linear")
+```
+
+A running server speaks REST + WebSocket ([`docs/protocol-v1.md`](docs/protocol-v1.md)); prefer the CLI unless
+you need the server's session state. The server has **no authentication** and listens on localhost by default:
+do not start it with `--host 0.0.0.0` unless the user asks.
+
+## 2. Working on the code
+
+```bash
+uv sync                                         # Python env (dev group: pytest, h5py)
+uv run pytest -q                                # ~500 tests, ~15 s; all synthetic data, no fixtures to download
+uv run pytest -q tests/test_headless.py         # one file
+npm --prefix frontend ci                        # client deps (only for frontend work or the browser UI)
+npm --prefix frontend test                      # vitest
+npm --prefix frontend run check                 # svelte-check (types)
+npm --prefix frontend run build                 # -> src/stemview/web/ (gitignored; needed for the browser UI only)
+(cd desktop/src-tauri && cargo test)            # desktop shell
+```
+
+No linter is configured; match the surrounding style (line length ≤ 120, compact, comments say *why*).
+
+### Map
+
+| Path | What |
+|---|---|
+| `src/stemview/cli.py` | argparse CLI; heavy imports are deferred so `--help` / `--version` stay fast |
+| `src/stemview/headless.py`, `render.py` | agent / script API behind `info`, `schema`, `dp`, `layer`, `virtual`; PNG writer (numpy + zlib) |
+| `src/stemview/config.py` | config format v1 (pydantic), array references, legacy conversion |
+| `src/stemview/data.py` | `Dataset` = readers + `core/` stack, correction, calibration + layers + plugins |
+| `src/stemview/readers/` | `Reader` protocol, `raw_csr.py`, `hdf5.py`; registry via entry points `stemview.readers` |
+| `src/stemview/plugins/` | plugin interface, `spot_strain.py`; entry points `stemview.plugins` |
+| `src/stemview/server.py` | tornado routes, WebSocket protocol, detector shapes (`normalize_detector`, `detector_weight`) |
+| `src/stemview/daemon.py` | `serve --detach`, `stop`, `status` (pid / log files) |
+| `frontend/` | Svelte 5 + TS client ([`docs/frontend.md`](docs/frontend.md)) |
+| `desktop/` | Tauri v2 shell ([`desktop/README.md`](desktop/README.md)) |
+| `tests/` | `conftest.py` (512×512 synthetic stack + numpy references), `m1_helpers.py` (small raw_csr writers) |
+
+### Invariants
+
+- **Agent surface is a contract.** Headless commands print one JSON object on stdout and nothing else; errors
+  are `ConfigError` with a one-line `file: field: problem` message. Never print progress to stdout. A feature
+  added to the browser client that shows data should be reachable through `headless.py` as well.
+- **JSON has no NaN**: pass results through `server.jsonable` (non-finite → `null`).
+- **One implementation per concept.** Detector geometry lives in `server.py` and is reused by `headless.py`; the
+  client's colormap names are `config.CMAPS` / `render.CMAPS`. Do not fork them.
+- **Wire protocol** changes need `docs/protocol-v1.md`, `frontend/src/lib/protocol.ts` and `tests/test_protocol_v1.py`
+  together; incompatible ones bump `PROTOCOL` (`src/stemview/protocol.py`).
+- **Tests compare against independent numpy references** (exact equality where counts are integers). Keep new
+  data paths bit-exact with `Dataset.dp` / `Dataset.virtual`.
+- **Version** lives in five places that must agree: `pyproject.toml`, `src/stemview/__init__.py`,
+  `frontend/package.json` (+ lock), `uv.lock`, the examples in `docs/protocol-v1.md`.
+- New reader / plugin: implement the protocol in `readers/base.py` / `plugins/base.py`, register the entry point
+  in `pyproject.toml`, run `uv sync` (entry points are read from the installed metadata), check a reader with
+  `stemview.readers.testing`.
+- `src/stemview/web/`, `dist/`, `frontend/node_modules/` are build output: never edit or commit.

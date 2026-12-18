@@ -1,0 +1,193 @@
+"""Headless access for scripts and AI agents: what the browser client shows, without a server or a browser.
+
+    from stemview.headless import open_dataset, dp, layer, virtual, save
+    ds = open_dataset("configs/scan1.toml")
+    img, info = dp(ds, y=50, x=500)                         # (sy, sx) float32 + JSON-ready description
+    vimg, info = virtual(ds, [{"kind": "ring", "r0": 40, "r1": 90}])
+    save("adf.png", vimg[0])                                # or .npy for the values
+
+Every `info` is plain JSON (no NaN, no numpy types). The command line (`stemview info | schema | dp | layer |
+virtual`, see cli.py) prints it. Problems raise ConfigError with a one-line message.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from pathlib import Path
+
+import numpy as np
+
+from . import __version__
+from .config import DatasetConfig, read_config
+from .data import Dataset
+from .errors import ConfigError
+from .plugins import available_plugins, plugin_class
+from .protocol import PROTOCOL
+from .readers import available_readers
+from .render import CMAPS, SCALES, to_rgb, write_png
+from .server import MAX_DETECTORS, describe, detector_weight, jsonable, normalize_detector, plugin_result
+
+log = logging.getLogger("stemview")
+DETECTORS = {                                  # docs/protocol-v1.md; all lengths in detector px
+    "ring": {"required": ["r1"], "optional": {"r0": 0, "cy": "calib.centre", "cx": "calib.centre"}},
+    "disk": {"required": ["r1"], "optional": {"cy": "calib.centre", "cx": "calib.centre"}},
+    "rect": {"required": ["y0", "y1", "x0", "x1"], "optional": {}},
+    "spots": {"required": ["points", "r"], "optional": {}},
+}
+
+
+# --------------------------------------------------------------------------- what is installed, what a config says
+def environment() -> dict:
+    return dict(name="stemview", version=__version__, protocol=PROTOCOL, readers=available_readers(),
+                plugins=available_plugins())
+
+
+def schema() -> dict:
+    """JSON Schema of a dataset config (format v1), of every installed plugin's options and the detector kinds.
+    Array references ("file.npz:key", inline lists) and paths have no type in the schema: see README.md."""
+    plugins = {}
+    for name in available_plugins():
+        try:
+            plugins[name] = plugin_class(name).Options.model_json_schema()
+        except Exception as e:                                     # noqa: BLE001  a broken third-party plugin
+            plugins[name] = {"error": f"{type(e).__name__}: {e}"}
+    return dict(config=DatasetConfig.model_json_schema(), plugins=plugins, readers=available_readers(),
+                detectors=DETECTORS, cmaps=list(CMAPS), scales=list(SCALES))
+
+
+def load(files, only=None) -> tuple[dict[str, Dataset], list[str]]:
+    """Datasets of the config files (id -> Dataset) and the problems of those that did not load, one line each."""
+    datasets, errors = {}, []
+    for f in files:
+        for c in read_config(f):
+            if isinstance(c, ConfigError):
+                errors.append(str(c))
+            elif only and c.id not in only:
+                continue
+            elif c.id in datasets:
+                errors.append(f"{c.origin}: duplicate dataset id {c.id!r}")
+            else:
+                try:
+                    datasets[c.id] = Dataset(c)
+                except ConfigError as e:
+                    errors.append(str(e))
+                except Exception as e:                             # noqa: BLE001  report, do not stop the others
+                    log.debug("loading %s failed", c.origin, exc_info=True)
+                    errors.append(f"{c.origin}: {type(e).__name__}: {e}")
+    return datasets, errors
+
+
+def describe_dataset(ds: Dataset) -> dict:
+    """Dataset meta (protocol v1) + the config file it came from."""
+    return jsonable(dict(ds.meta(), config=ds.cfg.origin, pacbed=ds.pacbed is not None))
+
+
+def open_dataset(config, dataset: str | None = None) -> Dataset:
+    """The dataset of a config file (`dataset`: its id, needed only when the file holds several)."""
+    from .cli import config_files
+
+    datasets, errors = load(config_files([config] if isinstance(config, (str, Path)) else config),
+                            [dataset] if dataset else None)
+    if dataset is None and len(datasets) > 1:
+        raise ConfigError(f"several datasets ({', '.join(datasets)}): pick one with --dataset ID")
+    if datasets:                                   # the one asked for (`only`), or the only one
+        for e in errors:
+            log.warning("skipped: %s", e)
+        return next(iter(datasets.values()))
+    what = f"no dataset {dataset!r} loaded" if dataset else "no dataset loaded"
+    raise ConfigError("\n".join([what, *errors]) if errors else what)
+
+
+# --------------------------------------------------------------------------- data
+def stats(a) -> dict:
+    a = np.asarray(a)
+    v = a[np.isfinite(a)]
+    out = dict(shape=list(a.shape), finite=int(v.size), nan=int(a.size - v.size))
+    if v.size:
+        out.update(min=float(v.min()), max=float(v.max()), mean=float(v.mean()), sum=float(v.sum(dtype=np.float64)))
+    return out
+
+
+def dp(ds: Dataset, y: int, x: int, h: int = 1, w: int = 1, poses=None, inpaint: bool = True):
+    """Diffraction pattern of grid pixel (y, x), or the sum over the h x w rectangle starting there:
+    ((sy, sx) float32, info). `info["result"]` holds the plugins' tables / primitives for that pixel or region."""
+    ny, nx = ds.shape
+    if h < 1 or w < 1 or not (0 <= y and y + h <= ny and 0 <= x and x + w <= nx):
+        raise ConfigError(f"{ds.id}: y {y}:{y + h}, x {x}:{x + w} is outside the grid (ny, nx) = ({ny}, {nx})")
+    if poses is not None:
+        bad = [k for k in poses if not 0 <= k < ds.n_poses]
+        if bad:
+            raise ConfigError(f"{ds.id}: no pose {bad[0]} (the dataset has {ds.n_poses}: 0..{ds.n_poses - 1})")
+    t0 = time.perf_counter()
+    img, n = ds.dp(y, y + h, x, x + w, poses, inpaint)
+    iy, ix = np.unravel_index(int(np.argmax(img)), img.shape)
+    info = dict(dataset=ds.id, kind="dp", rect=dict(y0=y, y1=y + h, x0=x, x1=x + w), frames=int(n),
+                poses=list(poses) if poses is not None else None, inpaint=bool(inpaint and ds.correction.has_inpaint),
+                stats=stats(img), argmax=[int(iy), int(ix)], centre=list(ds.calib.centre),
+                seconds=round(time.perf_counter() - t0, 3), result=plugin_result(ds, y, y + h, x, x + w))
+    return img, jsonable(info)
+
+
+def layer(ds: Dataset, lid: str):
+    """A real-space layer: ((ny, nx) float32, info)."""
+    if lid not in ds.layers:
+        raise ConfigError(f"{ds.id}: no layer {lid!r} (available: {', '.join(ds.layers) or 'none'})")
+    a = ds.layers[lid].array()
+    return a, jsonable(dict(dataset=ds.id, kind="layer", layer=ds.layers[lid].info(lid), stats=stats(a)))
+
+
+def virtual(ds: Dataset, dets: list[dict], inpaint: bool = True, cache=None):
+    """Virtual images of 1 to 8 detectors in one pass over the data: ((K, ny, nx) float32, info). Detectors as in
+    the protocol ({"kind": "ring", "r0": 40, "r1": 90}, ...) or a plugin preset's name (`info` lists them under
+    "detectors" in the dataset meta). `cache`: a core.VirtualCache shared with `serve`, or None."""
+    presets = {d["name"]: d["det"] for d in ds.meta()["detectors"]}
+    if not 1 <= len(dets) <= MAX_DETECTORS:
+        raise ConfigError(f"give 1 to {MAX_DETECTORS} detectors, got {len(dets)}")
+    try:
+        dets = [normalize_detector(presets[d] if isinstance(d, str) and d in presets else d, ds) for d in dets]
+    except (ValueError, KeyError, TypeError) as e:
+        raise ConfigError(f"{ds.id}: detector: {e} (kinds: {', '.join(DETECTORS)}; presets: "
+                          f"{', '.join(presets) or 'none'})") from None
+    w = np.stack([detector_weight(d, ds) for d in dets])
+    K, t0, key, img = len(dets), time.perf_counter(), None, None
+    if cache is not None:
+        key = ds.virtual_key(w, inpaint)
+        img = cache.get(key)
+        if img is not None and K == 1 and img.shape == ds.shape:
+            img = img[None]                                            # single images are stored (ny, nx)
+        if img is not None and (img.shape != (K, *ds.shape) or img.dtype != np.float32):
+            img = None
+    cached = img is not None
+    if not cached:
+        img = ds.virtual(w, inpaint)
+        if key is not None:
+            cache.put(key, img[0] if K == 1 else img)
+    info = dict(dataset=ds.id, kind="virtual", detectors=dets, names=[describe(d, ds) for d in dets],
+                pixels=[int(m.sum()) for m in w], inpaint=bool(inpaint and ds.correction.has_inpaint),
+                cached=cached, seconds=round(time.perf_counter() - t0, 3), stats=[stats(a) for a in img])
+    return img, jsonable(info)
+
+
+# --------------------------------------------------------------------------- files
+def save(path, a, meta: dict | None = None, **render) -> tuple[list[str], dict | None]:
+    """Write a 2D image (or a (K, ny, nx) stack) to `path`: .npy = the float32 values (a stack stays one file),
+    .png = a picture (render.to_rgb options; a stack of K > 1 becomes path_0.png, path_1.png, ...).
+    Returns (files written, the rendering of the last PNG or None)."""
+    path = Path(path).expanduser()
+    a = np.asarray(a, np.float32)
+    try:
+        if path.suffix == ".npy":
+            np.save(path, a[0] if a.ndim == 3 and len(a) == 1 else a)
+            return [str(path)], None
+        if path.suffix != ".png":
+            raise ConfigError(f"output {path}: use .npy (values) or .png (picture)")
+        imgs = a if a.ndim == 3 else a[None]
+        files, how = [], None
+        for i, im in enumerate(imgs):
+            p = path if len(imgs) == 1 else path.with_name(f"{path.stem}_{i}.png")
+            rgb, how = to_rgb(im, **render)
+            write_png(p, rgb, None if meta is None else jsonable(dict(meta, render=how, index=i)))
+            files.append(str(p))
+        return files, how
+    except (OSError, ValueError) as e:
+        raise ConfigError(f"output {path}: {e}") from None

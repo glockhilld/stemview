@@ -3,10 +3,23 @@
     stemview serve CONFIG [CONFIG ...] [--host 127.0.0.1] [--port 9123] [--only ID ...] [--allow-host NAME ...]
                    [--cache-size GB] [--cache-dir DIR]
                    [--detach] [--replace] [--pid-file PATH] [--log-file PATH] [--start-timeout S]
-    stemview stop   [--port 9123 | --pid-file PATH] [--timeout S]
-    stemview status [--port 9123 | --pid-file PATH]
+                   [--json]
+    stemview stop   [--port 9123 | --pid-file PATH] [--timeout S] [--json]
+    stemview status [--port 9123 | --pid-file PATH] [--json]
     stemview convert-config OLD.toml OUTDIR [--force] [--allow-missing]
     stemview --version
+
+Headless (no server, no browser; for scripts and AI agents): one JSON object on stdout, logs on stderr.
+
+    stemview info    [CONFIG ...] [--only ID ...]          what is installed; the datasets of the configs, validated
+    stemview schema                                        JSON Schema of the config format, plugin options, detectors
+    stemview dp      CONFIG --y Y --x X [--h H] [--w W] [--pose K ...] [--no-inpaint] [-o OUT.npy|OUT.png]
+    stemview layer   CONFIG LAYER [-o OUT.npy|OUT.png]
+    stemview virtual CONFIG --det JSON|PRESET [--det ...] [--no-inpaint] [--no-cache] [-o OUT.npy|OUT.png]
+        common: [--dataset ID] [--cmap NAME] [--scale linear|sqrt|log] [--percentile LO HI] [--zoom N]
+
+Exit codes: 0 ok, 1 error (`stemview: error: ...` on stderr; commands that print JSON also print
+{"ok": false, "error": ...}), 2 usage, 3 `status`: not running, 130 interrupted.
 
 Each CONFIG is a dataset TOML (format v1: `schema = 1`, one dataset per file; or a pre-v1 file with
 ``[[dataset]]`` tables, deprecated), or a directory whose ``*.toml`` files are all loaded (in sorted order).
@@ -15,6 +28,7 @@ A dataset whose config or data is broken is reported and skipped; `serve` fails 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import sys
@@ -94,7 +108,11 @@ def cmd_serve(a) -> int:
         pid, err = daemon.spawn(child, log_file, a.start_timeout)
         if err:
             raise ConfigError(err)
-        print(f"stemview: serving at http://{a.host}:{a.port}/ (pid {pid}; log {log_file}; pid file {pid_file})")
+        if a.json:
+            _emit(dict(ok=True, running=True, url=f"http://{a.host}:{a.port}/", host=a.host, port=a.port, pid=pid,
+                       log_file=str(log_file), pid_file=str(pid_file)))
+        else:
+            print(f"stemview: serving at http://{a.host}:{a.port}/ (pid {pid}; log {log_file}; pid file {pid_file})")
         return 0
 
     try:
@@ -136,19 +154,25 @@ def _pid_file_of(a) -> Path:
 
 
 def cmd_stop(a) -> int:
-    pid, how = daemon.stop(_pid_file_of(a), a.timeout)
-    print(f"stemview: {how}" + (f" (pid {pid})" if pid is not None else ""))
+    path = _pid_file_of(a)
+    pid, how = daemon.stop(path, a.timeout)
+    if a.json:
+        _emit(dict(ok=True, running=False, stopped=pid is not None, pid=pid, pid_file=str(path), detail=how))
+    else:
+        print(f"stemview: {how}" + (f" (pid {pid})" if pid is not None else ""))
     return 0
 
 
 def cmd_status(a) -> int:
     path = _pid_file_of(a)
     pid = daemon.running(path)
-    if pid is None:
+    if a.json:
+        _emit(dict(ok=True, running=pid is not None, pid=pid, pid_file=str(path)))
+    elif pid is None:
         print(f"stemview: not running ({path})")
-        return 3
-    print(f"stemview: running, pid {pid} ({path})")
-    return 0
+    else:
+        print(f"stemview: running, pid {pid} ({path})")
+    return 0 if pid is not None else 3
 
 
 def cmd_convert(a) -> int:
@@ -159,8 +183,105 @@ def cmd_convert(a) -> int:
     return 0
 
 
+# ------------------------------------------------------------------ headless commands (JSON on stdout)
+
+def _emit(obj) -> None:
+    print(json.dumps(obj, allow_nan=False, ensure_ascii=False))
+
+
+def cmd_info(a) -> int:
+    from . import headless
+
+    out = headless.environment()
+    datasets, errors = headless.load(config_files(a.configs), a.only) if a.configs else ({}, [])
+    if a.only:
+        errors += [f"--only: unknown dataset id {i}" for i in a.only if i not in datasets]
+    out.update(ok=not errors, datasets=[headless.describe_dataset(d) for d in datasets.values()], errors=errors)
+    _emit(out)
+    return 0 if not errors else 1
+
+
+def cmd_schema(a) -> int:
+    from . import headless
+
+    _emit(headless.schema())
+    return 0
+
+
+def _finish(a, img, info, **defaults) -> int:
+    """Save `img` to --output (if given) and print `info`; rendering options the user left out come from
+    `defaults`."""
+    from . import headless
+
+    info = dict(ok=True, **info)
+    if a.output:
+        render = dict(defaults, percentile=tuple(a.percentile), zoom=a.zoom)
+        render.update({k: v for k, v in (("cmap", a.cmap), ("scale", a.scale)) if v is not None})
+        meta = {k: v for k, v in info.items() if k not in ("ok", "result", "stats")}
+        info["files"], how = headless.save(a.output, img, meta, **render)
+        if how is not None:
+            info["render"] = how
+    _emit(info)
+    return 0
+
+
+def cmd_dp(a) -> int:
+    from . import headless
+
+    ds = headless.open_dataset(a.config, a.dataset)
+    img, info = headless.dp(ds, a.y, a.x, a.h, a.w, a.pose, not a.no_inpaint)
+    return _finish(a, img, info, scale="sqrt")
+
+
+def cmd_layer(a) -> int:
+    from . import headless
+
+    ds = headless.open_dataset(a.config, a.dataset)
+    img, info = headless.layer(ds, a.layer)
+    return _finish(a, img, info, cmap=info["layer"]["cmap"], symmetric=info["layer"]["symmetric"])
+
+
+def cmd_virtual(a) -> int:
+    from . import headless
+    from .core import VirtualCache
+
+    dets = []
+    for d in a.det:
+        try:
+            dets.append(json.loads(d) if d.lstrip().startswith("{") else d)
+        except json.JSONDecodeError as e:
+            raise ConfigError(f"--det {d!r}: invalid JSON: {e}") from None
+    ds = headless.open_dataset(a.config, a.dataset)
+    cache = None if a.no_cache else VirtualCache(a.cache_dir)
+    img, info = headless.virtual(ds, dets, not a.no_inpaint, cache)
+    return _finish(a, img, info)
+
+
+def _query_parser(sub, name, func, text, description):
+    p = sub.add_parser(name, help=text, description=description)
+    p.add_argument("config", metavar="CONFIG", help="dataset TOML file (or a directory of them, with --dataset)")
+    p.add_argument("--dataset", metavar="ID", help="dataset id, when the config holds several")
+    p.set_defaults(func=func, json=True)
+    return p
+
+
+def _output_args(p, what):
+    p.add_argument("-o", "--output", metavar="OUT",
+                   help=f"write {what}: OUT.npy = float32 values (numpy.load), OUT.png = a picture to look at")
+    g = p.add_argument_group("PNG rendering")
+    g.add_argument("--cmap", help="gray, viridis, inferno, magma, RdBu_r or PiYG (default: the layer's, else gray)")
+    g.add_argument("--scale", choices=("linear", "sqrt", "log"), help="default: sqrt for dp, linear otherwise")
+    g.add_argument("--percentile", nargs=2, type=float, default=(0.5, 99.5), metavar=("LO", "HI"),
+                   help="contrast limits as percentiles of the finite values (default: 0.5 99.5)")
+    g.add_argument("--zoom", type=int, metavar="N",
+                   help="output pixels per image pixel (default: enlarge small images to about 256 px)")
+
+
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="stemview", description="Live 4D-STEM data viewer (tornado + browser client)")
+    ap = argparse.ArgumentParser(prog="stemview", description="Live 4D-STEM data viewer (tornado + browser client)",
+                                 epilog="Scripts and AI agents: info, schema, dp, layer and virtual need no server and "
+                                        "print one JSON object on stdout (errors: exit 1 and {\"ok\": false, "
+                                        "\"error\": ...}); start with `stemview info CONFIG`. Guide: AGENTS.md")
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = ap.add_subparsers(dest="command", metavar="COMMAND", required=True)
 
@@ -194,6 +315,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="log of a --detach server, appended (default: stemview-PORT.log next to the default pid file)")
     sp.add_argument("--start-timeout", type=float, default=300, metavar="S",
                     help="--detach: how long to wait for the server to listen (default: 300 s)")
+    sp.add_argument("--json", action="store_true",
+                    help="--detach: print one JSON object (url, pid, log_file, pid_file) instead of a sentence")
     sp.add_argument("--ready-fd", type=int, help=argparse.SUPPRESS)      # internal: the detached child reports here
     sp.set_defaults(func=cmd_serve)
 
@@ -202,6 +325,7 @@ def build_parser() -> argparse.ArgumentParser:
         p = sub.add_parser(name, help=text, description=text[0].upper() + text[1:] + ".")
         p.add_argument("--port", type=int, default=9123, help="port of the server (default pid file name; default 9123)")
         p.add_argument("--pid-file", metavar="PATH", help="pid file (default: ~/.local/state/stemview/stemview-PORT.pid)")
+        p.add_argument("--json", action="store_true", help="print one JSON object (running, pid, pid_file)")
         if name == "stop":
             p.add_argument("--timeout", type=float, default=10, metavar="S",
                            help="seconds to wait after SIGTERM before SIGKILL (default: 10)")
@@ -219,15 +343,59 @@ def build_parser() -> argparse.ArgumentParser:
                     help="convert even if a prep .npz cannot be opened (it decides whether mask_idx is used); "
                          "the file then carries a warning to check [correction] by hand")
     cp.set_defaults(func=cmd_convert)
+
+    ip = sub.add_parser("info", help="JSON: version, readers, plugins and the datasets of the configs (validated)",
+                        description="Print one JSON object: what is installed and, for every CONFIG, the dataset "
+                                    "metadata (shape, detector, calibration, layers, detector presets) or the "
+                                    "reason it does not load (\"errors\"; exit 1). Use it to check a config.")
+    ip.add_argument("configs", nargs="*", metavar="CONFIG", help="dataset TOML file or directory of them")
+    ip.add_argument("--only", nargs="+", metavar="ID", help="dataset ids to load (default: all)")
+    ip.set_defaults(func=cmd_info, json=True)
+
+    scp = sub.add_parser("schema", help="JSON Schema of the config format, plugin options and detectors",
+                         description="Print the JSON Schema of a dataset config (format v1), of every installed "
+                                     "plugin's options, and the virtual-detector kinds.")
+    scp.set_defaults(func=cmd_schema, json=True)
+
+    dp = _query_parser(sub, "dp", cmd_dp, "diffraction pattern of a scan pixel or rectangle (JSON, .npy, .png)",
+                       "Diffraction pattern at grid pixel (Y, X), or summed over the H x W rectangle starting "
+                       "there, as the client shows it (poses aligned and summed, inpainted). Prints JSON: "
+                       "statistics and the plugins' result for that pixel or region.")
+    dp.add_argument("--y", type=int, required=True, help="grid row (0-based)")
+    dp.add_argument("--x", type=int, required=True, help="grid column (0-based)")
+    dp.add_argument("--h", type=int, default=1, help="rows to sum (default: 1)")
+    dp.add_argument("--w", type=int, default=1, help="columns to sum (default: 1)")
+    dp.add_argument("--pose", type=int, nargs="+", metavar="K", help="only these poses (default: all, summed)")
+    dp.add_argument("--no-inpaint", action="store_true", help="raw counts: no inpainting of masked pixels")
+    _output_args(dp, "the pattern")
+
+    lp = _query_parser(sub, "layer", cmd_layer, "a real-space map of a dataset (JSON, .npy, .png)",
+                       "A real-space layer (ids: \"layers\" of `stemview info CONFIG`). Prints JSON statistics.")
+    lp.add_argument("layer", metavar="LAYER", help="layer id")
+    _output_args(lp, "the map")
+
+    vp = _query_parser(sub, "virtual", cmd_virtual, "virtual images of 1-8 detectors (JSON, .npy, .png)",
+                       "Virtual images over the whole scan, all detectors in one pass. Prints JSON statistics.")
+    vp.add_argument("--det", action="append", required=True, metavar="JSON|PRESET",
+                    help='detector in detector px, e.g. \'{"kind": "ring", "r0": 40, "r1": 90}\' (kinds: ring, disk, '
+                         'rect, spots; see `stemview schema`), or the name of a plugin preset; repeat for several')
+    vp.add_argument("--no-inpaint", action="store_true", help="masked pixels count as zero instead of inpainted")
+    vp.add_argument("--no-cache", action="store_true", help="do not use the virtual-image disk cache")
+    vp.add_argument("--cache-dir", metavar="DIR", help="cache directory (default: as `serve`)")
+    _output_args(vp, "the image(s); several detectors: one .npy stack (K, ny, nx), or OUT_0.png, OUT_1.png, ...")
     return ap
 
 
 def main(argv=None) -> int:
     a = build_parser().parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    quiet = getattr(a, "json", False) and a.command != "serve"          # JSON commands: warnings only, on stderr
+    logging.basicConfig(level=logging.WARNING if quiet else logging.INFO,
+                        format="%(asctime)s %(name)s %(levelname)s %(message)s")
     try:
         return a.func(a)
     except ConfigError as e:
+        if getattr(a, "json", False):
+            _emit(dict(ok=False, error=str(e)))
         print(f"stemview: error: {e}", file=sys.stderr)
         return 1
 
