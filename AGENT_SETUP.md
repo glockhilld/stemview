@@ -21,22 +21,25 @@ client, and headless commands that print JSON. Usage after setup: [`AGENTS.md`](
 ```bash
 python3 --version      # need >= 3.11 (uv can provide one: `uv python install 3.12`)
 uv --version           # preferred installer; fallback: python3 -m pip inside a virtual environment
-npm --version          # Node.js, needed once to build the web client when installing from source
 ```
 
-Missing `uv` or `npm`: tell the user what is missing and ask whether to install it (uv:
-<https://docs.astral.sh/uv/>, Node.js: <https://nodejs.org>). Without Node.js you cannot install from source.
+Missing `uv`: tell the user and ask whether to install it (<https://docs.astral.sh/uv/>), or use the pip
+fallback below. Node.js is **not** needed: the release wheel contains the built web client.
 
 ## 2. Install
 
 ```bash
-uv tool install "stemview[hdf5] @ git+https://github.com/glockhilld/stemview.git"
+uv tool install "stemview[hdf5] @ https://github.com/glockhilld/stemview/releases/download/v0.3.1/stemview-0.3.1-py3-none-any.whl"
 ```
 
-- Already inside a checkout of the repository: `uv tool install '.[hdf5]'` instead.
-- Without uv: `python3 -m venv ~/.venvs/stemview && ~/.venvs/stemview/bin/pip install "stemview[hdf5] @ git+https://github.com/glockhilld/stemview.git"`,
+This is the wheel of release 0.3.1; newer ones are listed at <https://github.com/glockhilld/stemview/releases>
+(same command with the newer wheel's URL, add `--reinstall` to upgrade).
+
+- Without uv: `python3 -m venv ~/.venvs/stemview && ~/.venvs/stemview/bin/pip install "stemview[hdf5] @ https://github.com/glockhilld/stemview/releases/download/v0.3.1/stemview-0.3.1-py3-none-any.whl"`,
   then use `~/.venvs/stemview/bin/stemview`.
-- Upgrade later: `uv tool install --reinstall "stemview[hdf5] @ git+https://github.com/glockhilld/stemview.git"`.
+- From source instead (unreleased changes; this builds the web client and needs Node.js / npm):
+  `uv tool install "stemview[hdf5] @ git+https://github.com/glockhilld/stemview.git"`, or `uv tool install '.[hdf5]'`
+  inside a checkout.
 - `stemview: command not found` after installing: run `uv tool update-shell` and open a new shell, or call
   `"$(uv tool dir --bin)/stemview"`.
 

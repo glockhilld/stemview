@@ -112,6 +112,8 @@ No linter is configured; match the surrounding style (line length ≤ 120, compa
   data paths bit-exact with `Dataset.dp` / `Dataset.virtual`.
 - **Version** lives in five places that must agree: `pyproject.toml`, `src/stemview/__init__.py`,
   `frontend/package.json` (+ lock), `uv.lock`, the examples in `docs/protocol-v1.md`.
+- **Release** = tag `vX.Y.Z` + GitHub release with the wheel and sdist from `uv build` attached. The wheel URL
+  in `AGENT_SETUP.md` and the README's Install section names the version: update both in the release commit.
 - New reader / plugin: implement the protocol in `readers/base.py` / `plugins/base.py`, register the entry point
   in `pyproject.toml`, run `uv sync` (entry points are read from the installed metadata), check a reader with
   `stemview.readers.testing`.
