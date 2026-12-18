@@ -1,6 +1,6 @@
 # stemview
 
-A live browser viewer for sparse 4D-STEM data.
+A live browser viewer for 4D-STEM data, sparse or dense.
 
 stemview reads 4D-STEM scans stored in the sparse **raw_csr** format (as written by LiberTEM-compatible
 converters) or in dense **HDF5 / EMD** files directly from disk and lets you explore them in a web browser:
@@ -13,7 +13,7 @@ converters) or in dense **HDF5 / EMD** files directly from disk and lets you exp
   produced by your own analysis pipeline.
 
 The layout follows the LiberTEM web GUI: a small Python server (tornado, REST + WebSocket) runs on the
-machine that holds the data and reads the raw sparse data via memory maps; the client is a single-page
+machine that holds the data and reads it straight from disk (raw_csr via memory maps, HDF5 in tiles); the client is a single-page
 application (Svelte, WebGL2) that the server ships and that runs in your local browser. The data never leaves
 the server; you reach it through an SSH tunnel.
 
@@ -32,7 +32,8 @@ npm --prefix frontend ci && npm --prefix frontend run build     # the web client
 uv run stemview --help
 ```
 
-Plain `pip install .` works as well. To work on the client, run `npm --prefix frontend run dev` next to a
+Plain `pip install .` works as well. The HDF5 / EMD reader needs the optional `hdf5` extra (h5py):
+`uv tool install '.[hdf5]'`, `pip install '.[hdf5]'` or `uv sync --extra hdf5`. To work on the client, run `npm --prefix frontend run dev` next to a
 running `stemview serve`: the Vite dev server (http://localhost:5173) proxies the API to `STEMVIEW_URL`
 (default `http://127.0.0.1:9123`). See [`docs/frontend.md`](docs/frontend.md).
 
@@ -98,7 +99,7 @@ Requests are answered only if their `Host` header names the server: `localhost`,
 `--host` address (unless it is `0.0.0.0` / `::`) or an `--allow-host` name, any port; everything else gets 403.
 This stops DNS-rebinding pages, which reach the server under their own host name. In addition the WebSocket
 only accepts pages served by the server itself (same origin), the desktop app (`tauri://localhost`,
-`http://tauri.localhost`) and clients that send no `Origin` (scripts). There is no authentication: anyone who
+`http://tauri.localhost`, `https://tauri.localhost`) and clients that send no `Origin` (scripts). There is no authentication: anyone who
 can open a connection to the port (e.g. other users on the server when it listens on all interfaces) can
 read the data.
 
@@ -202,7 +203,7 @@ data_dtype = "<u2"
 ### HDF5 / EMD files (`hdf5` reader)
 
 Dense 4D-STEM data in HDF5 is read by the `hdf5` reader (`stemview.readers.hdf5`), which needs the optional
-extra: `pip install 'stemview[hdf5]'` (or `uv sync --extra hdf5`). Select it with `reader = "hdf5"` in
+extra (see [Install](#install)): `pip install '.[hdf5]'` (or `uv sync --extra hdf5`). Select it with `reader = "hdf5"` in
 `[source]`; the options below go into the same table (see [`examples/h5scan.toml`](examples/h5scan.toml)).
 From Python: `open_reader("hdf5", "scan.h5")` or `open_hdf5(...)`.
 
@@ -218,7 +219,7 @@ Several candidates (or none) is an error that lists the 4D datasets with shape a
 | Option | Default | Meaning |
 |---|---|---|
 | `dataset` | — | internal path, instead of the `:/path` suffix |
-| `axes` | `"ny nx sy sx"` | on-disk axis order (scan rows/cols `ny nx`, detector rows/cols `sy sx`), any permutation, e.g. `"sy sx ny nx"` or `"nx ny sx sy"` (column-major writers). Without it, EMD dim names (`R_x`/`Rx` vs `Q_x`/`Qx`) decide whether scan or detector axes come first |
+| `axes` | from the file | on-disk axis order (scan rows/cols `ny nx`, detector rows/cols `sy sx`), any permutation, e.g. `"sy sx ny nx"` or `"nx ny sx sy"` (column-major writers). Without it, EMD dim names (`R_x`/`Rx` vs `Q_x`/`Qx`/`k_x`) decide whether scan or detector axes come first; a file without such names is read as `"ny nx sy sx"` |
 | `chunk_mb` | `256` | memory budget per read in MiB (the raw tile plus its float32 copy for virtual images) |
 | `swmr` | `false` | open in SWMR read mode (a file that a SWMR writer is still appending to; the shape is read once) |
 
@@ -271,14 +272,18 @@ locks, set `HDF5_USE_FILE_LOCKING=FALSE`.
 
 | File | Purpose |
 |---|---|
-| `src/stemview/cli.py` | command-line interface (`serve`, `convert-config`) |
+| `src/stemview/cli.py` | command-line interface (`serve`, `stop`, `status`, `convert-config`) |
+| `src/stemview/daemon.py` | background servers: `serve --detach`, `stop`, `status` (pid and log files) |
 | `src/stemview/config.py` | config format v1 (pydantic models, array references), legacy conversion |
 | `src/stemview/readers/` | `Reader` protocol and registry; `raw_csr.py`, `hdf5.py`; `testing.py` (conformance check) |
 | `src/stemview/core/` | `stack.py` (multi-pose alignment), `correction.py` (mask / inpainting), `calibration.py` (centre, k units, electron wavelength), `cache.py` (virtual-image disk cache) |
 | `src/stemview/data.py` | `Dataset`: readers + stack + correction + calibration + layers |
+| `src/stemview/layers.py` | real-space layers (2D maps on the dataset grid) |
 | `src/stemview/plugins/` | plugin interface and registry; `spot_strain.py` (spot-fit and strain results) |
 | `src/stemview/overlay.py` | builders for overlay primitives and info tables |
 | `src/stemview/server.py` | tornado routes and the WebSocket protocol |
+| `src/stemview/protocol.py` | wire-protocol version shared by server and client |
+| `src/stemview/errors.py` | exceptions shared by the CLI, the config loader and the server |
 | `frontend/` | web client sources (Svelte 5, TypeScript, Vite): `src/lib/` data layer, WebGL2 views, UI components, overlay drawing; `src/panels/`, `src/App.svelte` |
 | `src/stemview/web/` | the built client (generated: `npm --prefix frontend run build`, or automatically when building a wheel) |
 | `hatch_build.py` | build hook that builds the client into wheels and sdists |
@@ -294,7 +299,7 @@ in Browser** opens the same server in your browser while the tunnel stays up. Cl
 tunnels and local servers. Remote servers keep running. See [`desktop/README.md`](desktop/README.md) for
 the config format, how to build it and the security model.
 
-## Status / roadmap
+## Status
 
 stemview is pre-1.0: the config format, CLI and HTTP/WebSocket protocol may still change.
 

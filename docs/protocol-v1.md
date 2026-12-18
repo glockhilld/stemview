@@ -22,7 +22,7 @@ Every route answers 403 unless the `Host` header names this server (loopback nam
 
 | Route | Returns |
 |---|---|
-| `GET /api/v1/info` | `{"name": "stemview", "version": "0.2.0", "protocol": 1, "readers": [...], "plugins": [...]}` (installed reader and plugin type names, sorted) |
+| `GET /api/v1/info` | `{"name": "stemview", "version": "0.3.0", "protocol": 1, "readers": [...], "plugins": [...]}` (installed reader and plugin type names, sorted) |
 | `GET /api/v1/datasets/` | `[meta, ...]` (below) |
 | `GET /api/v1/datasets/{id}/layers/{layer}` | float32 little-endian image, headers `X-Shape: [ny, nx]`, `X-Range: [lo, hi]` (0.5 / 99.5 percentile of finite values) |
 | `GET /api/v1/datasets/{id}/detector` | float32 PACBED (`sy*sx`) followed by uint8 mask codes (`sy*sx`; 0 none, 1 inpainted, 2 beam stop) |
