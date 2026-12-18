@@ -1,0 +1,315 @@
+# stemview
+
+A live browser viewer for sparse 4D-STEM data.
+
+stemview reads 4D-STEM scans stored in the sparse **raw_csr** format (as written by LiberTEM-compatible
+converters) or in dense **HDF5 / EMD** files directly from disk and lets you explore them in a web browser:
+
+- hover over a real-space map to see the diffraction pattern (DP) at that scan position, live;
+- drag a region of interest (ROI) to see the summed DP of that region;
+- draw virtual detectors (ring, disk, rectangle, or the fitted Bragg spots) and compute virtual images
+  over the whole scan, streamed to the browser while they are being computed;
+- overlay strain maps and spot-fit results (fitted disks, reference/model positions, displacement arrows)
+  produced by your own analysis pipeline.
+
+The layout follows the LiberTEM web GUI: a small Python server (tornado, REST + WebSocket) runs on the
+machine that holds the data and reads the raw sparse data via memory maps; the client is a single-page
+application (Svelte, WebGL2) that the server ships and that runs in your local browser. The data never leaves
+the server; you reach it through an SSH tunnel.
+
+## Install
+
+Requires Python 3.11 or newer. Installing from a source checkout also builds the web client, which needs
+Node.js (npm) on the build machine; installing a built wheel does not.
+
+```bash
+# as a command-line tool (puts `stemview` on your PATH)
+uv tool install .
+
+# or, for development, in a project virtual environment
+uv sync
+npm --prefix frontend ci && npm --prefix frontend run build     # the web client, into src/stemview/web/
+uv run stemview --help
+```
+
+Plain `pip install .` works as well. To work on the client, run `npm --prefix frontend run dev` next to a
+running `stemview serve`: the Vite dev server (http://localhost:5173) proxies the API to `STEMVIEW_URL`
+(default `http://127.0.0.1:9123`). See [`docs/frontend.md`](docs/frontend.md).
+
+## Run
+
+On the machine that holds the data:
+
+```bash
+stemview serve configs/            # every *.toml in the directory, one dataset per file
+```
+
+`serve` accepts one or more configs; each is either a TOML file or a directory, in which case every
+`*.toml` in it is loaded (in sorted order). A dataset whose config is invalid or whose data cannot be read is
+reported (file, field, problem) and skipped, as is a second dataset with an id that is already taken; `serve`
+fails only if no dataset loads.
+
+```text
+stemview serve CONFIG [CONFIG ...] [--host 127.0.0.1] [--port 9123] [--only ID ...] [--allow-host NAME ...]
+               [--cache-size GB] [--cache-dir DIR]
+               [--detach] [--replace] [--pid-file PATH] [--log-file PATH] [--start-timeout S]
+stemview stop   [--port 9123 | --pid-file PATH] [--timeout S]
+stemview status [--port 9123 | --pid-file PATH]
+stemview convert-config OLD.toml OUTDIR [--force] [--allow-missing]
+stemview --version
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--host` | `127.0.0.1` | listen address; the default only accepts local connections |
+| `--port` | `9123` | listen port |
+| `--only ID ...` | all | load only these dataset ids (put it after the configs) |
+| `--allow-host NAME ...` | — | further host names the server answers to (see below), e.g. the machine's name with `--host 0.0.0.0` |
+| `--cache-size GB` | `2` | disk cache for finished virtual images (least recently used are dropped); `0` = off |
+| `--cache-dir DIR` | `$XDG_CACHE_HOME/stemview/virtual` | cache location (default `~/.cache/stemview/virtual`) |
+| `--detach` | off | run in the background, in its own session (it survives logging out or a dropped ssh connection); `serve` returns once the server listens, or exits with the reason it could not start |
+| `--replace` | off | stop the server named by the pid file first, if it is running (a restart) |
+| `--pid-file PATH` | `~/.local/state/stemview/stemview-PORT.pid` with `--detach` | written once the server listens, removed when it stops; also usable without `--detach` |
+| `--log-file PATH` | `~/.local/state/stemview/stemview-PORT.log` | output of a `--detach` server (appended) |
+| `--start-timeout S` | `300` | `--detach`: how long to wait for loading and listening |
+
+`python -m stemview serve ...` is equivalent.
+
+On a remote machine, start the server in the background and stop or check it later by its port (or the same
+`--pid-file`):
+
+```bash
+stemview serve configs/ --port 9123 --detach              # or --detach --replace to restart it
+stemview status --port 9123                               # exit 0 when running, 3 when not
+stemview stop --port 9123                                 # SIGTERM, then SIGKILL after --timeout (10 s)
+```
+
+`stop` signals only a running stemview server; a pid file left by a crash or reboot is just removed
+(`$XDG_STATE_HOME` moves the default directory).
+
+From your own computer, open a tunnel and point the browser at it:
+
+```bash
+ssh -L 9123:127.0.0.1:9123 server
+# then open http://localhost:9123/
+```
+
+Requests are answered only if their `Host` header names the server: `localhost`, `127.0.0.1`, `[::1]`, the
+`--host` address (unless it is `0.0.0.0` / `::`) or an `--allow-host` name, any port; everything else gets 403.
+This stops DNS-rebinding pages, which reach the server under their own host name. In addition the WebSocket
+only accepts pages served by the server itself (same origin), the desktop app (`tauri://localhost`,
+`http://tauri.localhost`) and clients that send no `Origin` (scripts). There is no authentication: anyone who
+can open a connection to the port (e.g. other users on the server when it listens on all interfaces) can
+read the data.
+
+## Features
+
+| Area | Interaction |
+|---|---|
+| Real-space map | Choose a layer: εxx / εyy / εxy / rotation, σ, mean spot residual, net counts of each spot, extra maps from the config (e.g. total counts, virtual ADF), virtual detector results |
+| | Hover = live DP at that position; click to lock, arrow keys move the locked position (Shift ×10), Esc unlocks |
+| | ROI mode: drag a rectangle = sum of all DPs inside it, or type y0 / x0 / h / w. With *fixed size* the ROI keeps its size and follows the cursor (hover = live sum, click = lock/unlock, drag = move, arrow keys move) |
+| | Mouse wheel zooms, right-drag / Shift-drag pans, double-click resets the view (WebGL2: contrast and colormap changes are instant) |
+| Diffraction pattern | Source: aligned sum of all poses / a single pose / PACBED of the whole scan; Laplacian inpainting on/off; log / sqrt / linear scale; min/max percentile contrast |
+| | Overlays from analysis plugins, one toggle per group. With `spot_strain`: fitted disks (green = used in the strain fit, grey dashed = not used), background annulus, reference position + (p_ref + descan), model position × (from the local deformation at that pixel), displacement arrows (magnified by the *vectors ×* factor), spot labels, reference spots. Core: DP centre, detector mask, k axes |
+| | Hover readout of k = (kx, ky), \|k\| and azimuth relative to the DP centre (kx to the right, ky down); k unit switchable between px, mrad and 1/nm (1/nm and mrad both available when `[calib]` gives `ht_kv`; used for the k axes, info tables and detector parameters); optional k axes with ticks |
+| | Hovering a plugin primitive (e.g. a spot) highlights its row in the info table and vice versa |
+| Virtual detector | ring / disk / rect (drawn on the DP) or a plugin preset (`spot_strain`: *strain spots*, the disks used in the strain fit) → computes the full virtual image, streamed block by block, and adds it to the layer list when done |
+| Info panel | Tables from analysis plugins. `spot_strain`: strain ± σ at the pixel, descan, per-spot net counts N, background, displacement from the reference, fit residual (> 2 px highlighted); for an ROI, mean ± standard deviation of the strain over its fitted pixels |
+| URL | The view state is kept in the URL hash: `#ds=scan1&layer=rot&y=50&x=500` opens dataset `scan1` with that pixel locked; add `&h=20&w=30` to restore a locked ROI, `&k=1/nm` for the k unit |
+| Windows | The window button next to the dataset menu opens a dataset in a new browser tab, or in a new window of the desktop app; the page title names the dataset |
+| Export | The download button of each panel saves the map or DP as PNG with the displayed colormap and contrast (the whole image or the zoomed-in part, 1–8 output pixels per image pixel, with or without overlays and a colorbar; dataset, selection, display and calibration are stored in the PNG as JSON text `stemview`, e.g. `json.loads(PIL.Image.open(f).text["stemview"])`), or the values themselves as float32 `.npy` (`numpy.load`). File names say what is shown, e.g. `scan1_dp_y100-139_x300-359_pose2.png` |
+| Layout | Three columns with draggable dividers (sizes remembered), dark and light theme (`t`), help with every shortcut (`?`), performance panel with live timings (`p`). Other keys: `r` point / ROI mode, `k` k axes, `m` mask, `f` fit both views |
+| Speed | Recently shown DPs are cached in the browser, and the neighbours of a locked pixel or ROI are fetched ahead, so stepping with the arrow keys is immediate; DPs are decoded in a background worker |
+
+## Configuration
+
+One dataset per TOML file (format v1). Commented examples: [`examples/scan1.toml`](examples/scan1.toml) (one
+scan, all tables), [`examples/tilt_series.toml`](examples/tilt_series.toml) (several poses aligned and summed)
+and [`examples/h5scan.toml`](examples/h5scan.toml) (HDF5 reader). Minimal config:
+
+```toml
+schema = 1
+[source]
+poses = ["scan1/raw_csr.toml"]
+```
+
+**Paths** are relative to the config file's directory. **Arrays** are referenced as `"file.npz:key"`,
+`"file.npz:key[index]"`, `"file.npy"` or `"file.npy[index]"` (an `.npz` with a single array needs no key), or
+written inline where that makes sense (`centre = [255.5, 256.5]`). Errors name the file and the field, e.g.
+`scan1.toml: correction.mask: file not found: /data/scan1/prep.npz`.
+
+| Key / table | Required | Meaning |
+|---|---|---|
+| `schema` | yes | `1` |
+| `id` | no | Dataset id, used in URLs and API routes (default: the file name without `.toml`) |
+| `name` | no | Label in the dataset menu (default: `id`) |
+| `[source]` | yes | `reader` (default `"raw_csr"`; `"hdf5"` for HDF5 / EMD), `poses` (list of reader locations, one per pose: one entry = a single scan; several = poses of the same area that are aligned and summed on the fly). Every other key is an option of the reader, passed to each pose |
+| `[align]` | no | Omit for a single pose. `scan_shifts`: per pose, integer `[dy, dx]` real-space registration, pose-k scan position = pose-0 scan position − `[dy, dx]` (the shift `np.roll` would apply to pose k to align it with pose 0). `dp_offsets`: per pose, integer `[oy, ox]` offset of the DP centre relative to pose 0, pose-k detector pixel `p` = pose-0 detector pixel `p − [oy, ox]`. Both default to zeros and may be array references. `grid`: `[y0, y1, x0, x1]`, the region shown, in pose-0 scan coordinates (default: the whole pose-0 scan); all maps must have the grid shape `(y1 − y0, x1 − x0)` |
+| `[calib]` | no | `centre`: DP centre `(cy, cx)` in px (default: detector centre). `k_per_px`: detector pixel size (0 = uncalibrated, k in px only) in `k_unit` = `"mrad"` (default) or `"1/nm"`. `ht_kv`: accelerating voltage, converts between mrad and 1/nm with the relativistic electron wavelength (k = θ/λ). `scan_step`, `scan_unit` (default `"nm"`): real-space step |
+| `[correction]` | no | `mask` (bool `(sy, sx)`: pixels to inpaint), `beam_stop` (bool, display only), `mask_idx` (flat indices of the masked pixels in the row order of `W`; default `np.flatnonzero(mask)`), `inpaint` (`scipy.sparse.save_npz` file with the operator `W`, shape `(len(mask_idx), sy·sx)`: `inpainted[mask_idx] = W @ dp`; without it inpainting is off and masked pixels are zeroed in virtual images), `pacbed` (one reference = summed DP in the pose-0 frame; a list = one per pose, each in its own detector frame, inpainted, shifted by `dp_offsets` and summed) |
+| `[[layer]]` | no | Extra real-space map: `id`, `name`, `array` (2D, grid shape), `group` (default `images`), `cmap` (`gray`, `viridis`, `inferno`, `magma`, `RdBu_r` or `PiYG`; default `gray`), `symmetric` (colour range symmetric about zero, default `false`), `unit` |
+| `[[plugin]]` | no | An analysis plugin: `type` (an installed plugin, see `GET /api/v1/info`), `id` (default: the type; unique per dataset) and the plugin's options. Built in, `type = "spot_strain"`: `spotfit` (`(ny·nx, K, ≥4)`, row-major over the grid: per position and spot `[y, x, N, bg, ...]` = fitted centre in px (pose-0 frame), net counts, background per pixel; NaN = no fit; enables spot overlays, spot table and a "net counts" layer per spot), `spot_ref` (`(K, 2)` reference positions, metadata), `strain` (`.npz`, see below), `spot_r` (disk radius in px, default 7), `annulus` (`[r_in, r_out]` in px, default `[9, 12]`) |
+
+### Legacy configs
+
+Configs from stemview ≤ 0.1 (`[[dataset]]` tables, relative paths taken from the server's working directory)
+still load, with a deprecation warning. Convert them once:
+
+```bash
+stemview convert-config datasets.toml configs/     # writes configs/<id>.toml per dataset
+```
+
+Run it from the directory `serve` used to run in (that is what legacy relative paths refer to), on the machine
+that holds the data: whether a `prep` file contains `mask_idx` (the row order of the inpainting operator) decides
+the new `[correction]` table, so an unreadable `prep` is an error (`--allow-missing` converts anyway and leaves a
+warning in the file). The new files use paths relative to `configs/` where the data shares a directory with it,
+otherwise absolute paths; existing files are only overwritten with `--force`. When both `mask` and `mask_idx` are
+given they must list the same pixels.
+
+### Input formats
+
+**raw_csr descriptor** (reader `raw_csr`, one per pose; the pose location is the descriptor). Data file paths
+are resolved relative to the descriptor. Any detector size.
+
+```toml
+[params]
+filetype = "raw_csr"
+nav_shape = [512, 512]          # scan rows, columns
+sig_shape = [512, 512]          # detector rows, columns
+
+[raw_csr]
+indptr_file = "indptr.raw"      # row pointer (nav_shape[0]·nav_shape[1] + 1 entries; a pointer that
+indptr_dtype = "<i8"            # omits the leading 0, i.e. per-frame END offsets, is also accepted)
+indices_file = "indices.raw"    # flat detector pixel index of every count
+indices_dtype = "<u4"
+data_file = "values.raw"        # counts
+data_dtype = "<u2"
+```
+
+**strain `.npz`** (all maps have the grid shape):
+
+| Array | Shape | Meaning |
+|---|---|---|
+| `exx`, `eyy`, `exy`, `rot` | `(ny, nx)` | strain components and rotation (fractions / rad; displayed ×100 in %) — required |
+| `p_ref` | `(K, 2)` | reference spot positions `(y, x)` in px — required |
+| `g_ref` | `(K, 2)` | reference g-vectors `(y, x)` in px, used for the model positions — required |
+| `sig_exx`, `sig_eyy` | `(ny, nx)` | uncertainties (optional) |
+| `use` | `(K_used,)` | indices of the spots used in the fit (optional) |
+| `resid` | `(ny, nx, K_used)` | fit residual per used spot, px (optional) |
+| `ty`, `tx` | `(ny, nx)` | descan (pattern shift) in px (optional) |
+
+### HDF5 / EMD files (`hdf5` reader)
+
+Dense 4D-STEM data in HDF5 is read by the `hdf5` reader (`stemview.readers.hdf5`), which needs the optional
+extra: `pip install 'stemview[hdf5]'` (or `uv sync --extra hdf5`). Select it with `reader = "hdf5"` in
+`[source]`; the options below go into the same table (see [`examples/h5scan.toml`](examples/h5scan.toml)).
+From Python: `open_reader("hdf5", "scan.h5")` or `open_hdf5(...)`.
+
+The location is `file.h5` or `file.h5:/internal/path`; the internal path may name the dataset or a group to
+search in. Without one, the reader looks for, in this order:
+
+1. an EMD array with 4D `data`: a group with `emd_group_type` = 1 (Berkeley EMD as written by py4DSTEM ≤ 0.13)
+   or `"array"` (EMD 1.0 as written by emdfile / py4DSTEM ≥ 0.14, e.g. `/datacube_root/datacube`);
+2. otherwise the single 4D numeric dataset in the file (plain HDF5, HyperSpy `.hspy`, LiberTEM-style files).
+
+Several candidates (or none) is an error that lists the 4D datasets with shape and dtype.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `dataset` | — | internal path, instead of the `:/path` suffix |
+| `axes` | `"ny nx sy sx"` | on-disk axis order (scan rows/cols `ny nx`, detector rows/cols `sy sx`), any permutation, e.g. `"sy sx ny nx"` or `"nx ny sx sy"` (column-major writers). Without it, EMD dim names (`R_x`/`Rx` vs `Q_x`/`Qx`) decide whether scan or detector axes come first |
+| `chunk_mb` | `256` | memory budget per read in MiB (the raw tile plus its float32 copy for virtual images) |
+| `swmr` | `false` | open in SWMR read mode (a file that a SWMR writer is still appending to; the shape is read once) |
+
+`reader.metadata` carries the layout (`format`, `dataset`, `axes`, `chunks`, `compression`) and whatever
+calibration the file holds: per-axis `dims` (`name`, `units`, `origin`, `step`) from EMD dim vectors or HyperSpy
+`axis-i` groups, and the scalar entries of a py4DSTEM `Calibration` (`Q_pixel_size`, `Q_pixel_units`,
+`R_pixel_size`, …) under `calibration`.
+
+Performance: requests are read in tiles that respect `chunk_mb` and, for chunked datasets, the chunk grid along
+the scan axes, so each chunk is decompressed once per pass; the dataset gets a chunk cache of a few chunks, so
+neighbouring single-frame reads hit the cache. Chunk shapes that keep a frame (or a short run of frames) per
+chunk, e.g. `(1, 1, sy, sx)`, give the fastest single-frame reads. h5py runs every HDF5 call (reads and
+decompression) behind one global lock, so reads from several threads (or poses) are serialised; only the numpy
+work after a read (sums, `weights @ frames`) runs in parallel. On network file systems that reject HDF5 file
+locks, set `HDF5_USE_FILE_LOCKING=FALSE`.
+
+## How it works
+
+- **Readers** (`stemview.readers`, entry points) give access to one acquisition: `sum_frames` (sum of the
+  frames in a scan rectangle) and `virtual_rows` (K virtual detectors over a scan rectangle). Everything
+  else is format-independent: the **stack** aligns the poses, the **correction** inpaints, the
+  **calibration** converts pixels to k.
+- **Single DP**: for every pose, the frame is read (raw_csr: one CSR row, typically a few thousand counts),
+  inpainted in that pose's detector frame, moved into the pose-0 detector frame by its DP offset and added
+  up. This takes 5–20 ms on the server; only the non-zero pixels are sent to the browser.
+- **Virtual images**: inpainting is linear, `inpainted[mask] = W @ dp`, so a detector weight `m` becomes
+  the effective weight `m_eff = m·valid + Wᵀ m[mask]`, and a virtual image of the *inpainted* data is
+  computed in a single pass over the raw data (raw_csr: numba, parallel, releases the GIL; several
+  detectors share one pass). For a pose with a DP offset the weight is first moved into that pose's detector
+  frame, so the virtual image is exactly that of the DPs shown. Results are streamed to the browser in blocks
+  of 16 scan rows; finished images are kept in the disk cache, so the same detector after a restart is
+  served at once.
+- **Latest request wins**: at most one DP request per client is in flight, and a new virtual-image
+  request cancels the running one.
+- **Plugins** (`stemview.plugins`, entry points) turn results of an external analysis into real-space
+  layers, overlay primitives (circle, marker, vector, label; grouped, with semantic styles and keys that link
+  them to table rows) and info tables (key/value, columns) for a pixel or an ROI. The client knows nothing
+  about strain: `spot_strain` is one such plugin. Writing one: [`docs/protocol-v1.md`](docs/protocol-v1.md#plugins-server-side).
+- **Client** (`frontend/`, Svelte 5 + TypeScript, built into `src/stemview/web/`): each image view is a WebGL2
+  float texture with the colormap and contrast as shader parameters, under a canvas for overlays; frames are
+  decoded and histogrammed (for percentile contrast) in a Web Worker. Details: [`docs/frontend.md`](docs/frontend.md).
+- **Protocol** (v1, [`docs/protocol-v1.md`](docs/protocol-v1.md)): REST under `/api/v1/` for server info,
+  metadata, maps, the detector and static overlays; a WebSocket per dataset for DPs (with the plugins'
+  result for that pixel or ROI) and virtual images (up to 8 detectors in one pass). Binary messages are
+  `u32 header length | JSON header | padding to 4 bytes | payload`, compressed with permessage-deflate; clients
+  may send `hello` to check the protocol version and to accept 16-bit DP values (used when the DP is exact in
+  16 bits, i.e. without inpainting). Failed requests are answered with `{"op": "error", "rid", "message"}`.
+
+### Package layout
+
+| File | Purpose |
+|---|---|
+| `src/stemview/cli.py` | command-line interface (`serve`, `convert-config`) |
+| `src/stemview/config.py` | config format v1 (pydantic models, array references), legacy conversion |
+| `src/stemview/readers/` | `Reader` protocol and registry; `raw_csr.py`, `hdf5.py`; `testing.py` (conformance check) |
+| `src/stemview/core/` | `stack.py` (multi-pose alignment), `correction.py` (mask / inpainting), `calibration.py` (centre, k units, electron wavelength), `cache.py` (virtual-image disk cache) |
+| `src/stemview/data.py` | `Dataset`: readers + stack + correction + calibration + layers |
+| `src/stemview/plugins/` | plugin interface and registry; `spot_strain.py` (spot-fit and strain results) |
+| `src/stemview/overlay.py` | builders for overlay primitives and info tables |
+| `src/stemview/server.py` | tornado routes and the WebSocket protocol |
+| `frontend/` | web client sources (Svelte 5, TypeScript, Vite): `src/lib/` data layer, WebGL2 views, UI components, overlay drawing; `src/panels/`, `src/App.svelte` |
+| `src/stemview/web/` | the built client (generated: `npm --prefix frontend run build`, or automatically when building a wheel) |
+| `hatch_build.py` | build hook that builds the client into wheels and sdists |
+
+## Desktop app (experimental)
+
+[`desktop/`](desktop/) contains a Tauri v2 desktop shell for macOS and Linux. It takes care of the SSH
+tunnel for you: you pick a connection from `~/.config/stemview/connections.toml`, and it opens the tunnel
+with the system `ssh`, starts a local `stemview serve`, or uses a server that is already running. Once the
+server answers, the app shows the server's own web UI in its window. The frontend is not bundled, so it
+always matches the server version. Menu **Connection → Connections…** goes back to the list, and **Open
+in Browser** opens the same server in your browser while the tunnel stays up. Closing the app stops the
+tunnels and local servers. Remote servers keep running. See [`desktop/README.md`](desktop/README.md) for
+the config format, how to build it and the security model.
+
+## Status / roadmap
+
+stemview is pre-1.0: the config format, CLI and HTTP/WebSocket protocol may still change.
+
+Done:
+
+- pluggable readers through the `stemview.readers` entry points: `raw_csr` and `hdf5` (HDF5 / EMD), both
+  selectable in dataset configs;
+- server core split into reader / multi-pose stack / detector correction / calibration, one-file-per-dataset
+  config format (v1) with `convert-config` for old configs, any detector size, virtual-image disk cache;
+- desktop shell (Tauri, see above);
+- analysis plugins through the `stemview.plugins` entry points (`spot_strain` built in), generic overlays and
+  info tables, protocol v1 with versioned routes;
+- web client rewritten in Svelte 5 + TypeScript with WebGL2 rendering, a worker for decoding, a DP cache with
+  prefetch, resizable layout, dark / light themes, shortcuts and a performance panel.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

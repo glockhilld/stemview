@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "connections-page",
+  "description": "The bundled Connections page (local tauri:// origin only). There is deliberately no 'remote' entry: pages loaded from a stemview server get no Tauri API access, not even these commands.",
+  "local": true,
+  "windows": ["main"],
+  "permissions": [
+    "allow-list-connections",
+    "allow-create-template",
+    "allow-open-config",
+    "allow-status",
+    "allow-connect",
+    "allow-disconnect"
+  ]
+}

@@ -1,0 +1,17 @@
+# Dense data in an HDF5 / EMD file (needs the hdf5 extra: pip install 'stemview[hdf5]'). Format v1.
+schema = 1
+id = "h5scan"
+name = "HDF5 scan"
+
+[source]
+reader = "hdf5"
+poses = ["data/h5scan/scan.h5:/datacube_root/datacube"]   # file.h5 or file.h5:/internal/path (dataset or group)
+# keys besides reader / poses are options of the reader, passed to every pose:
+axes = "ny nx sy sx"                        # on-disk axis order
+chunk_mb = 256                              # memory budget per read
+
+[calib]
+centre = [63.5, 63.5]
+k_per_px = 0.025
+k_unit = "1/nm"
+ht_kv = 300

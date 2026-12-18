@@ -1,0 +1,37 @@
+# Several poses (tilts) of the same area, aligned and summed on the fly. Format v1, paths relative to this file.
+schema = 1
+id = "tilt_series"
+name = "Tilt series · 3 poses merged"
+
+[source]
+poses = [                                   # pose 0 is the reference frame for scan and detector
+  "data/tilt_series/pose_0/raw_csr.toml",
+  "data/tilt_series/pose_1/raw_csr.toml",
+  "data/tilt_series/pose_2/raw_csr.toml",
+]
+
+[align]
+scan_shifts = [[0, 0], [-10, 4], [-3, 12]]  # integer (dy, dx) per pose: pose-k scan pos = pose-0 scan pos - shift
+dp_offsets = [[0, 0], [1, 0], [0, -2]]      # integer (oy, ox) per pose: pose-k DP centre - pose-0 DP centre
+grid = [0, 500, 12, 512]                    # [y0, y1, x0, x1]: common region in pose-0 scan coordinates
+# both lists can also come from a file: scan_shifts = "data/tilt_series/align.npz:scan_shifts"
+
+[calib]
+centre = "data/tilt_series/centre.npz:centre"
+k_per_px = 0.5 
+
+[correction]                                # detector coordinates: the same for every pose
+mask = "data/tilt_series/prep.npz:mask"
+beam_stop = "data/tilt_series/prep.npz:stop"
+mask_idx = "data/tilt_series/prep.npz:mask_idx"   # row order of W, if it is not np.flatnonzero(mask)
+inpaint = "data/tilt_series/laplace_W.npz"
+pacbed = [                                  # one per pose, each in its own detector frame: inpainted,
+  "data/tilt_series/pose_0/pacbed.npz:pacbed_sum",  # shifted by dp_offsets and summed
+  "data/tilt_series/pose_1/pacbed.npz:pacbed_sum",
+  "data/tilt_series/pose_2/pacbed.npz:pacbed_sum",
+]
+
+[[plugin]]
+type = "spot_strain"
+spotfit = "data/tilt_series/spotfit.npy"    # on the grid (ny*nx rows), pose-0 detector frame
+strain = "data/tilt_series/strain.npz"      # maps on the grid, shape (y1 - y0, x1 - x0)

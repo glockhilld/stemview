@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stemview — Connections</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <span class="brand">stemview</span>
+    <span class="muted">Connections</span>
+  </header>
+
+  <!-- error from the last attempt / lost connection -->
+  <section id="banner" class="box bad hidden">
+    <div id="bannerText" class="pre"></div>
+    <details id="bannerLogWrap" class="hidden"><summary>Output</summary><pre id="bannerLog" class="log"></pre></details>
+  </section>
+
+  <!-- list of connections -->
+  <section id="listView" class="hidden">
+    <div id="list" class="list" role="listbox" aria-label="Connections"></div>
+    <p id="empty" class="muted hidden">No <code>[[connection]]</code> entries yet — add some to the config file.</p>
+    <p class="hint muted">Click a connection or use ↑ ↓ and Enter. In a server window, <kbd id="kbdConn">⇧⌘K</kbd> (menu Connection → Connections…) comes back here.</p>
+  </section>
+
+  <!-- no config file yet -->
+  <section id="missingView" class="hidden">
+    <p>No connections file yet. It lives at</p>
+    <p><code class="path" id="missingPath"></code></p>
+    <p class="muted">Example:</p>
+    <pre id="example" class="example"></pre>
+    <div class="row">
+      <button id="createBtn" class="primary">Create template</button>
+      <button id="openBtn2">Create and open in editor</button>
+    </div>
+  </section>
+
+  <!-- connecting -->
+  <section id="busyView" class="hidden">
+    <div class="busyHead">
+      <span class="spinner" aria-hidden="true"></span>
+      <div>
+        <div><b id="busyName"></b></div>
+        <div id="busyStage" class="muted"></div>
+      </div>
+      <span class="spacer"></span>
+      <span id="busyTime" class="muted mono"></span>
+      <button id="cancelBtn">Cancel</button>
+    </div>
+    <pre id="busyLog" class="log"></pre>
+  </section>
+
+  <footer id="footer" class="hidden">
+    <span class="muted">Config:</span> <code class="path" id="cfgPath"></code>
+    <span class="spacer"></span>
+    <button id="openBtn">Edit…</button>
+    <button id="reloadBtn">Reload</button>
+  </footer>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

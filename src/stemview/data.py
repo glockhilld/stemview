@@ -1,0 +1,247 @@
+"""Datasets: a Stack of readers (poses) + detector Correction + Calibration + real-space layers.
+
+A dataset is a *grid* of scan positions (gy, gx). Pose k sees grid position (gy, gx) at its scan position
+(gy + y0 - dy_k, gx + x0 - dx_k), where (y0, x0) is the grid origin in pose-0 scan coordinates and (dy_k, dx_k) the
+pose's scan shift; pose-k detector pixel p corresponds to frame-0 detector pixel p - off_k (DP-centre offset).
+See core/stack.py. File formats live in readers/; analysis results (layers, overlays, info tables) come from
+plugins/ (docs/protocol-v1.md).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+
+import numpy as np
+import scipy.sparse as sp
+
+from .config import ConfigError, DatasetConfig, as_config, load_array, read_legacy
+from .core import Calibration, Correction, Stack
+from .core.cache import data_fingerprint
+from .layers import Layer
+from .overlay import kv, merge, result
+from .plugins import PluginContext, plugin_class
+from .readers import open_reader
+from .readers.raw_csr import RawCSRReader
+
+__all__ = ["Dataset", "Layer", "load_config", "open_csr"]
+log = logging.getLogger("stemview")
+CACHE_VERSION = 1                  # bump when the meaning of a cached virtual image changes
+
+
+def open_csr(toml_path):
+    """raw_csr descriptor -> (nav_shape, int64 row pointer with leading 0, indices memmap, values memmap)."""
+    r = RawCSRReader(toml_path)
+    return r.nav_shape, r.ptr, r.idx, r.val
+
+
+def load_config(path):
+    """The [[dataset]] tables of a pre-v1 config (config.read_config loads any config)."""
+    return read_legacy(path)
+
+
+class Dataset:
+    def __init__(self, cfg: DatasetConfig | dict):
+        """`cfg`: a validated DatasetConfig, or a v1 / legacy dict (relative paths: working directory)."""
+        self.cfg = cfg = as_config(cfg)
+        self.id, self.name = cfg.id, cfg.label
+        where = cfg.where
+        readers = []
+        for k, loc in enumerate(cfg.source.poses):
+            try:
+                readers.append(open_reader(cfg.source.reader, loc, **cfg.source.options))
+            except (OSError, ValueError, TypeError, KeyError, ImportError) as e:
+                raise ConfigError(f"{where(f'source.poses[{k}]')}: {e}") from None
+        sig = tuple(readers[0].sig_shape)
+        self.correction = self._correction(cfg, sig)
+        a = cfg.align
+        try:
+            self.stack = Stack(readers,
+                               None if a.scan_shifts is None else load_array(a.scan_shifts, where("align.scan_shifts")),
+                               None if a.dp_offsets is None else load_array(a.dp_offsets, where("align.dp_offsets")),
+                               a.grid, self.correction)
+        except ValueError as e:
+            raise ConfigError(f"{where('align')}: {e}") from None
+        c = cfg.calib
+        centre = ((sig[0] - 1) / 2, (sig[1] - 1) / 2) if c.centre is None else \
+            np.asarray(load_array(c.centre, where("calib.centre")), float).ravel()
+        if len(centre) != 2:
+            raise ConfigError(f"{where('calib.centre')}: expected (cy, cx), got {len(centre)} values")
+        self.calib = Calibration(tuple(centre), c.k_per_px, c.k_unit, c.ht_kv, c.scan_step, c.scan_unit)
+        self.pacbed = self._pacbed(cfg)                                 # inpainted, frame-0 PACBED (or None)
+        self.plugins: list = self._plugins(cfg)                         # Plugin instances, config order
+        self._plugin_errors: set = set()                                # (plugin id, method) already logged
+        self.layers: dict[str, Layer] = {}
+        owner = {}                                                      # layer id -> "plugin[0] (id)" / "layer[1]"
+        for i, p in enumerate(self.plugins):
+            for lid, layer in p.layers().items():
+                who = f"plugin[{i}] ({cfg.plugin[i].id})"
+                self._claim(owner, lid, who, f"{cfg.origin}: {who}")
+                self.layers[lid] = layer
+        for i, lc in enumerate(cfg.layer):
+            self._claim(owner, lc.id, f"layer[{i}]", where(f"layer[{i}].id"))
+            arr = load_array(lc.array, where(f"layer[{i}].array"))
+            if arr.ndim != 2:
+                raise ConfigError(f"{where(f'layer[{i}].array')}: a layer must be 2D, got shape {arr.shape}")
+            if arr.shape != self.shape:
+                log.warning("%s: shape %s, the grid is %s", where(f"layer[{i}].array"), arr.shape, self.shape)
+            self.layers[lc.id] = Layer(lc.name, lc.group, (lambda a=arr: a), lc.cmap, lc.symmetric, lc.unit)
+        self.fingerprint = data_fingerprint(cfg.source.reader, cfg.source.poses, cfg.source.options, readers)
+
+    def _plugins(self, cfg) -> list:
+        out = []
+        for i, pc in enumerate(cfg.plugin):
+            loc = cfg.where(f"plugin[{i}]")
+            ctx = PluginContext(pc.id, self.shape, self.sig_shape, self.calib,
+                                lambda f, i=i: cfg.where(f"plugin[{i}].{f}"))
+            try:
+                out.append(plugin_class(pc.type)(pc.options, ctx))
+            except ConfigError:
+                raise
+            except KeyError as e:
+                raise ConfigError(f"{loc}: KeyError: {e}") from None
+            except (OSError, ValueError) as e:
+                raise ConfigError(f"{loc}: {e}") from None
+        return out
+
+    @staticmethod
+    def _claim(owner: dict, lid: str, who: str, loc: str):
+        """Register layer id `lid` for `who`; a second owner is a config error naming both."""
+        if lid in owner:
+            raise ConfigError(f"{loc}: layer id {lid!r} is already used by {owner[lid]}")
+        owner[lid] = who
+
+    @staticmethod
+    def _correction(cfg, sig):
+        cc, where = cfg.correction, cfg.where
+
+        def arr(key):
+            return None if getattr(cc, key) is None else load_array(getattr(cc, key), where(f"correction.{key}"))
+        W = None
+        if cc.inpaint is not None:
+            try:
+                W = sp.load_npz(cc.inpaint)
+            except (OSError, ValueError) as e:
+                raise ConfigError(f"{where('correction.inpaint')}: cannot read {cc.inpaint}: {e}") from None
+        try:
+            return Correction(sig, arr("mask"), arr("beam_stop"), arr("mask_idx"), W)
+        except ValueError as e:
+            raise ConfigError(f"{where('correction')}: {e}") from None
+
+    def _pacbed(self, cfg):
+        p, where = cfg.correction.pacbed, cfg.where
+        if p is None:
+            return None
+        refs = p if isinstance(p, list) else [p]
+        imgs = []
+        for k, r in enumerate(refs):
+            field = f"correction.pacbed[{k}]" if isinstance(p, list) else "correction.pacbed"
+            im = load_array(r, where(field))
+            if im.shape != self.sig_shape:                  # exact: a transposed array must not slip through
+                raise ConfigError(f"{where(field)}: shape {im.shape}, the detector is {self.sig_shape}")
+            imgs.append(im)
+        if isinstance(p, list):                         # one per pose, own frame: inpaint each, then align and sum
+            return self.stack.aligned_sum(imgs).astype(np.float32)
+        return self.correction.inpaint(np.array(imgs[0], np.float64).ravel()).reshape(self.sig_shape) \
+            .astype(np.float32)
+
+    # ------------------------------------------------------------------ shapes, calibration, correction
+    shape = property(lambda self: self.stack.shape)          # grid (ny, nx)
+    grid = property(lambda self: self.stack.grid)            # (y0, y1, x0, x1) in pose-0 scan coordinates
+    sig_shape = property(lambda self: self.stack.sig_shape)
+    n_sig = property(lambda self: self.stack.n_sig)
+    n_poses = property(lambda self: self.stack.n_poses)
+    poses = property(lambda self: self.stack.readers)
+    centre = property(lambda self: np.array(self.calib.centre, np.float64))
+    mrad_per_px = property(lambda self: self.calib.mrad_per_px)
+    mask = property(lambda self: self.correction.mask)
+    stop = property(lambda self: self.correction.stop)
+    mask_idx = property(lambda self: self.correction.mask_idx)
+    W = property(lambda self: self.correction.W)
+
+    def add_layer(self, key, layer):
+        self.layers[key] = layer
+
+    def meta(self):
+        """Dataset metadata, protocol v1 (docs/protocol-v1.md)."""
+        c = self.calib
+        return dict(id=self.id, name=self.name, shape=list(self.shape), grid=list(self.grid),
+                    sig=list(self.sig_shape), n_poses=self.n_poses, inpaint=self.correction.has_inpaint,
+                    calib=dict(centre=list(c.centre), k_per_px=c.k_per_px, k_unit=c.k_unit, ht_kv=c.ht_kv,
+                               mrad_per_px=c.mrad_per_px, inv_nm_per_px=c.inv_nm_per_px, scan_step=c.scan_step,
+                               scan_unit=c.scan_unit),
+                    layers=[layer.info(k) for k, layer in self.layers.items()],
+                    overlay_groups=self.overlay_groups(),
+                    detectors=[d for p in self.plugins for d in self._call(p, "detectors", p.detectors, lambda e: [])],
+                    plugins=[dict(id=p.ctx.id, type=p.type) for p in self.plugins])
+
+    def _call(self, p, what, fn, fallback, *args):
+        """fn(*args) of plugin p; on an exception log it (with traceback the first time per plugin and method)
+        and return fallback(exception): one broken plugin must not hide the others or the dataset list."""
+        try:
+            return fn(*args)
+        except Exception as e:                                          # noqa: BLE001
+            key = (p.ctx.id, what)
+            if key not in self._plugin_errors:
+                self._plugin_errors.add(key)
+                log.exception("%s: plugin %s: %s failed (repeats are logged at debug level)", self.id, p.ctx.id,
+                              what)
+            else:
+                log.debug("%s: plugin %s: %s failed: %s: %s", self.id, p.ctx.id, what, type(e).__name__, e)
+            return fallback(e)
+
+    def _error_result(self, p):
+        return lambda e: result(tables=[kv(f"{p.ctx.id}: error", [], note=f"{type(e).__name__}: {e}")])
+
+    def overlay_groups(self) -> list[dict]:
+        """Union of the plugins' overlay groups, first declaration wins."""
+        seen, out = set(), []
+        for p in self.plugins:
+            for g in self._call(p, "overlay_groups", p.overlay_groups, lambda e: []):
+                if g["id"] not in seen:
+                    seen.add(g["id"]); out.append(dict(id=g["id"], visible=bool(g.get("visible", True))))
+        return out
+
+    def static_overlay(self) -> list[dict]:
+        return [prim for p in self.plugins for prim in self._call(p, "static_overlay", p.static_overlay, lambda e: [])]
+
+    def point(self, gy, gx) -> dict | None:
+        """Merged plugin results at one grid pixel, None if no plugin has one. A failing plugin contributes an
+        error table instead of its result."""
+        return merge(self._call(p, "point", p.point, self._error_result(p), gy, gx) for p in self.plugins)
+
+    def region(self, gy0, gy1, gx0, gx1) -> dict | None:
+        """Merged plugin results for a grid rectangle, None if no plugin has one (failures as in point())."""
+        return merge(self._call(p, "region", p.region, self._error_result(p), gy0, gy1, gx0, gx1)
+                     for p in self.plugins)
+
+    # ------------------------------------------------------------------ data access
+    def dp(self, gy0, gy1, gx0, gx1, poses=None, inpaint=True):
+        """Sum over the grid rectangle and the poses of inpainted, frame-0 aligned frames: (float32 (sy, sx), n)."""
+        return self.stack.dp(gy0, gy1, gx0, gx1, poses, inpaint)
+
+    def effective_weight(self, weight, inpaint=True):
+        """Frame-0 detector weight -> effective weight (n_sig,) float64 on the raw data of a pose without DP
+        offset (poses with an offset use the weight moved into their frame, see Stack.pose_weights)."""
+        return self.correction.effective_weights(weight, inpaint)[0]
+
+    def virtual(self, weight, inpaint=True, block=16, cancel=None, progress=None):
+        """Virtual image of frame-0 detector weights: (sy, sx) or (n_sig,) -> (ny, nx) float32; (K, sy, sx) or
+        (K, n_sig) -> (K, ny, nx). Calls progress(img, done_rows) per block; cancel() -> True returns None."""
+        w = np.asarray(weight)
+        single = w.ndim == 1 or w.shape == self.sig_shape
+        prog = progress if progress is None or not single else (lambda img, done: progress(img[0], done))
+        img = self.stack.virtual(w.reshape(-1, self.n_sig), inpaint, block, cancel, prog)
+        return img[0] if img is not None and single else img
+
+    def virtual_key(self, weight, inpaint=True) -> str:
+        """Disk-cache key of a virtual image: data fingerprint, alignment and the exact per-pose kernel weights
+        (which include mask, inpainting operator and the inpaint flag)."""
+        st = self.stack
+        h = hashlib.sha256(json.dumps(dict(v=CACHE_VERSION, id=self.id, data=self.fingerprint, grid=st.grid,
+                                           shifts=st.scan_shifts.tolist(), offsets=st.dp_offsets.tolist(),
+                                           inpaint=bool(inpaint)), sort_keys=True, default=str).encode())
+        for w in st.pose_weights(np.asarray(weight).reshape(-1, self.n_sig), inpaint):
+            h.update(w.tobytes())
+        return h.hexdigest()
+

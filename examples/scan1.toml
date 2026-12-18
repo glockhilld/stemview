@@ -1,0 +1,49 @@
+# stemview dataset config, format v1: one dataset per file.
+#
+#   stemview serve examples/            # every *.toml in the directory
+#   stemview serve examples/scan1.toml
+#
+# Relative paths are relative to THIS file's directory. Arrays are referenced as "file.npz:key",
+# "file.npz:key[index]", "file.npy" or "file.npy[index]" (an .npz holding one array needs no key), or written
+# inline where that makes sense. Only `schema` and [source] are required.
+
+schema = 1
+id = "scan1"                                # used in URLs (#ds=scan1) and API routes; default: the file name
+name = "Scan 1 · single pose"               # label in the dataset menu (default: id)
+
+[source]
+reader = "raw_csr"                          # default; "hdf5" for HDF5 / EMD files (see h5scan.toml)
+poses = ["data/scan1/raw_csr.toml"]         # one entry = a single scan (no [align] needed)
+
+[calib]
+centre = "data/scan1/prep.npz:centre"       # DP centre (cy, cx) in px; or inline: [255.5, 256.5]
+k_per_px = 0.5                              # detector pixel size; 0 or absent = uncalibrated (k in px only)
+k_unit = "mrad"                             # "mrad" (default) or "1/nm"
+ht_kv = 20                                  # optional accelerating voltage: converts between mrad and 1/nm
+scan_step = 1.5                           # optional real-space step ...
+scan_unit = "nm"                            # ... and its unit
+
+[correction]                                # all optional
+mask = "data/scan1/prep.npz:mask"           # bool (sy, sx): pixels to inpaint
+beam_stop = "data/scan1/prep.npz:stop"      # bool (sy, sx): beam stop, display only
+inpaint = "data/scan1/laplace_W.npz"        # scipy.sparse npz: W, (n_masked, sy*sx), inpainted[mask] = W @ dp
+pacbed = "data/scan1/pacbed.npz:pacbed_sum" # summed DP (frame 0) shown as the "PACBED" source
+
+[[layer]]                                   # extra real-space map (repeat the table for more)
+id = "total"
+name = "total counts"
+array = "data/scan1/maps.npz:total"         # 2D, shape = grid shape
+unit = "counts"                             # also: group (default "images"), cmap (default "gray"), symmetric
+
+[[layer]]
+id = "adf0"
+name = "virtual ADF, ring 0"
+array = "data/scan1/vadf_rings.npz:imgs[0]" # a slice of a stacked array
+
+[[plugin]]                                  # spot fits + strain maps from your own pipeline
+type = "spot_strain"
+spotfit = "data/scan1/spotfit.npy"          # (ny*nx, K, >=4): y, x, N, bg per position and spot
+spot_ref = "data/scan1/spot_ref.npy"        # (K, 2) reference spot positions (or inline [[y, x], ...])
+strain = "data/scan1/strain.npz"            # exx, eyy, exy, rot, p_ref, g_ref, ... (see README)
+spot_r = 7                                  # spot disk radius in px (default 7)
+annulus = [9, 12]                           # background annulus radii in px (default [9, 12])

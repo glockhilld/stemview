@@ -1,0 +1,152 @@
+/* stemview design tokens + base element styles (shadcn/ui-like, plain CSS custom properties).
+   Theme: data-theme="dark" | "light" on <html> (lib/ui/theme.ts: system default, toggle kept in localStorage).
+   Dense scientific UI: 12-13 px text, 24 px controls, monospace numbers. Overlay colours on images are not
+   themed (lib/overlay/draw.ts). */
+
+/* ------------------------------------------------------------------ dark (default) */
+:root {
+  color-scheme: dark;
+  --bg: #0a0a0b;               /* page */
+  --card: #141416;             /* panels */
+  --popover: #18181b;          /* popovers, dialogs */
+  --surface: #1c1c1f;          /* buttons, inputs */
+  --surface-hover: #26262a;
+  --muted-bg: #202023;         /* segmented track, kbd, table header */
+  --fg: #ededef;
+  --fg-muted: #9a9aa3;
+  --border: #27272a;
+  --border-input: #34343a;
+  --primary: #ededef;          /* primary buttons: inverted, as shadcn */
+  --primary-fg: #141416;
+  --primary-hover: #d4d4d8;
+  --brand: #60a5fa;            /* brand mark, progress, checkboxes */
+  --ring: rgba(161, 161, 170, .75);
+  --hl: rgba(96, 165, 250, .16);       /* hovered key row */
+  --ok: #4ade80;  --ok-bg: rgba(74, 222, 128, .12);
+  --warn: #f2b84b; --warn-bg: rgba(242, 184, 75, .12);   /* warn cells (M2 .hi) */
+  --bad: #f87171; --bad-bg: rgba(248, 113, 113, .12);
+  --image-bg: #111113;         /* behind images */
+  --shadow: 0 1px 2px rgba(0, 0, 0, .5);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .04);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239a9aa3' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* ------------------------------------------------------------------ light */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f4f5;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --surface: #ffffff;
+  --surface-hover: #f4f4f5;
+  --muted-bg: #f1f1f3;
+  --fg: #0a0a0b;
+  --fg-muted: #6b6b74;
+  --border: #e4e4e7;
+  --border-input: #d9d9de;
+  --primary: #18181b;
+  --primary-fg: #fafafa;
+  --primary-hover: #2e2e33;
+  --brand: #2563eb;
+  --ring: rgba(82, 82, 91, .6);
+  --hl: rgba(37, 99, 235, .1);
+  --ok: #15803d;  --ok-bg: rgba(21, 128, 61, .1);
+  --warn: #b45309; --warn-bg: rgba(180, 83, 9, .1);
+  --bad: #dc2626; --bad-bg: rgba(220, 38, 38, .08);
+  --image-bg: #e4e4e7;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .06);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, .12), 0 0 0 1px rgba(0, 0, 0, .04);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b6b74' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+/* before theme.ts runs: follow the system */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+    --bg: #f4f4f5; --card: #ffffff; --popover: #ffffff; --surface: #ffffff; --surface-hover: #f4f4f5;
+    --muted-bg: #f1f1f3; --fg: #0a0a0b; --fg-muted: #6b6b74; --border: #e4e4e7; --border-input: #d9d9de;
+    --primary: #18181b; --primary-fg: #fafafa; --primary-hover: #2e2e33; --brand: #2563eb; --ring: rgba(82, 82, 91, .6);
+    --hl: rgba(37, 99, 235, .1); --ok: #15803d; --ok-bg: rgba(21, 128, 61, .1); --warn: #b45309;
+    --warn-bg: rgba(180, 83, 9, .1); --bad: #dc2626; --bad-bg: rgba(220, 38, 38, .08); --image-bg: #e4e4e7;
+  }
+}
+
+/* ------------------------------------------------------------------ scale (theme-independent) */
+:root {
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text: 13px;
+  --h-control: 24px;           /* buttons, inputs, selects */
+  --radius-sm: 6px;            /* controls */
+  --radius: 8px;               /* panels, popovers */
+  --gap: 6px;                  /* inside toolbars */
+  --gutter: 8px;               /* between panels */
+  --transition: 120ms ease;
+}
+
+/* ------------------------------------------------------------------ base */
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #app { margin: 0; height: 100%; }
+body {
+  background: var(--bg); color: var(--fg);
+  font: var(--text)/1.4 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+* { scrollbar-width: thin; scrollbar-color: var(--border-input) transparent; }
+
+:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+
+button, input, select, textarea { font: inherit; color: inherit; }
+
+button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  height: var(--h-control); padding: 0 8px; white-space: nowrap; cursor: pointer;
+  background: var(--surface); border: 1px solid var(--border-input); border-radius: var(--radius-sm);
+  box-shadow: var(--shadow); transition: background var(--transition), border-color var(--transition);
+}
+button:hover:not(:disabled) { background: var(--surface-hover); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--primary); color: var(--primary-fg); border-color: transparent; font-weight: 500; }
+button.primary:hover:not(:disabled) { background: var(--primary-hover); }
+button.ghost { background: transparent; border-color: transparent; box-shadow: none; }
+button.ghost:hover:not(:disabled) { background: var(--surface-hover); }
+button.icon { width: var(--h-control); padding: 0; }
+
+input[type="number"], input[type="text"], input[type="search"], select {
+  height: var(--h-control); min-width: 0; padding: 0 6px;
+  background: var(--surface); border: 1px solid var(--border-input); border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+}
+input[type="number"] { width: 64px; font-family: var(--font-mono); font-size: var(--text-sm); }
+input:disabled, select:disabled { opacity: .5; }
+select {
+  appearance: none; -webkit-appearance: none; padding-right: 20px; cursor: pointer; text-overflow: ellipsis;
+  background-image: var(--chevron); background-repeat: no-repeat; background-position: right 5px center;
+}
+select:hover:not(:disabled) { background-color: var(--surface-hover); }
+input[type="checkbox"] { width: 13px; height: 13px; margin: 0; accent-color: var(--brand); cursor: pointer; }
+
+kbd {
+  display: inline-block; min-width: 18px; padding: 0 4px; text-align: center;
+  font: 500 var(--text-xs)/16px var(--font-mono); color: var(--fg);
+  background: var(--muted-bg); border: 1px solid var(--border-input); border-bottom-width: 2px; border-radius: 4px;
+}
+
+/* ------------------------------------------------------------------ utilities */
+.muted { color: var(--fg-muted); }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.hi { color: var(--warn); }                       /* warn values (M2 .hi) */
+.hidden { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* one-line monospace readout under a view (M2 .readout); spaces kept */
+.readout {
+  font: var(--text-sm)/18px var(--font-mono); color: var(--fg-muted); min-height: 18px; padding: 0 2px;
+  white-space: pre; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
+}
+/* small uppercase section heading (info panel) */
+.section-title {
+  margin: 12px 0 4px; padding-bottom: 3px; border-bottom: 1px solid var(--border);
+  font-size: var(--text-xs); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--fg-muted);
+}
+.section-title:first-child { margin-top: 0; }

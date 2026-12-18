@@ -1,0 +1,139 @@
+<!-- Diffraction panel: source, inpaint, display popover (scale, cmap, min / max %); overlays (one toggle per
+     overlay group, vector scale), mask, k axes, k unit; the DP with its overlay; the virtual detector toolbar
+     (off / ring / disk / rect / presets, parameters in the k unit, compute with progress); hover readout. -->
+<script lang="ts">
+  import { onMount } from "svelte";
+  import type { OverlayFn } from "../lib/contracts";
+  import type { Scale } from "../lib/contracts";
+  import type { KUnit } from "../lib/protocol";
+  import type { Viewer } from "../state.svelte";
+  import { CMAPS } from "../lib/gl/colormaps";
+  import ImageView from "../lib/gl/ImageView.svelte";
+  import { drawDPOverlay } from "../lib/overlay/draw";
+  import Icon from "../lib/ui/Icon.svelte";
+  import NumberField from "../lib/ui/NumberField.svelte";
+  import Panel from "../lib/ui/Panel.svelte";
+  import Popover from "../lib/ui/Popover.svelte";
+  import Segmented from "../lib/ui/Segmented.svelte";
+  import Select from "../lib/ui/Select.svelte";
+  import Toggle from "../lib/ui/Toggle.svelte";
+  import Toolbar from "../lib/ui/Toolbar.svelte";
+  import ExportMenu from "./ExportMenu.svelte";
+
+  let { v }: { v: Viewer } = $props();
+
+  let view: ImageView;
+  onMount(() => {
+    v.views.dp = view;
+    return () => { if (v.views.dp === view) delete v.views.dp; };
+  });
+
+  const cmapOptions = CMAPS.map((c) => ({ value: c, label: c }));
+  let presetsOpen = $state(false);
+  const groupList = $derived(v.ds?.overlay_groups ?? []);
+  const groupsOn = $derived(groupList.filter((g) => v.groups[g.id] !== false).length);
+  const unitOptions = $derived(v.units.map((u) => ({ value: u, label: u })));
+
+  const overlay = $derived.by((): OverlayFn => {
+    const groups = { ...v.groups };
+    const o = {
+      sig: v.sig, centre: v.centre, prims: v.prims, vectorScale: v.vectorScale, hoverKey: v.hoverKey,
+      visible: (g: string) => groups[g] !== false,
+      mask: v.showMask ? v.mask : null, axes: v.showAxes ? { factor: v.k.f, unit: v.k.u } : null, det: v.det,
+    };
+    return (c, vi) => drawDPOverlay(c, vi, o);
+  });
+</script>
+
+<Panel label="diffraction">
+  <Toolbar label="diffraction source and display">
+    <Select ariaLabel="DP source" title="DP source" value={v.dpSource} options={v.sources} maxWidth="190px"
+            onchange={(s) => v.setSource(s)} />
+    <Toggle label="inpaint" checked={v.inpaint} onchange={(on) => v.setInpaint(on)}
+            disabled={!!v.ds && !v.ds.inpaint}
+            title={v.ds && !v.ds.inpaint ? "this dataset has no inpainting matrix" : "inpaint masked detector pixels"} />
+    <span class="spacer"></span>
+    <Popover title="DP display: scale, colormap, contrast" heading="DP display" align="end" class="shrink">
+      {#snippet trigger()}<span class="ell">{v.dpScale} · {v.dpCmap} · {v.minPct}–{v.maxPct} %</span>{/snippet}
+      <Segmented label="scale" value={v.dpScale} onchange={(s: Scale) => v.setDpDisplay({ scale: s })} options={[
+        { value: "log", label: "log" }, { value: "sqrt", label: "sqrt" }, { value: "linear", label: "linear" }]} />
+      <Select label="cmap" value={v.dpCmap} options={cmapOptions} onchange={(c) => v.setDpDisplay({ cmap: c })} />
+      <div class="row">
+        <NumberField label="min" suffix="%" value={v.minPct} min={0} max={99} step={1}
+                     title="lower display limit, percentile of all pixels (zeros included): 0 for single frames, ~50 lifts the diffuse background of sums"
+                     onchange={(x) => v.setDpDisplay({ minPct: x })} />
+        <NumberField label="max" suffix="%" value={v.maxPct} min={50} max={100} step={0.1}
+                     title="upper display limit, percentile of non-zero pixels"
+                     onchange={(x) => v.setDpDisplay({ maxPct: x })} />
+      </div>
+    </Popover>
+    <ExportMenu {v} target="dp" {overlay} scale={2} visibleRect={() => view?.visibleRect() ?? null} />
+  </Toolbar>
+  <Toolbar label="overlays">
+    <Popover label={groupList.length ? `overlays ${groupsOn}/${groupList.length}` : "overlays"} heading="overlay groups"
+             title="overlay groups of the dataset's analysis; vector scale">
+      {#each groupList as g (g.id)}
+        <Toggle label={g.id} checked={v.groups[g.id] !== false} onchange={(on) => v.setGroup(g.id, on)} />
+      {:else}
+        <span class="muted">no overlay groups</span>
+      {/each}
+      <NumberField label="vectors ×" value={v.vectorScale} min={0} step={1}
+                   title="vectors (arrows) are drawn magnified by this factor; 0 hides them"
+                   onchange={(x) => { v.vectorScale = Math.max(0, x); }} />
+    </Popover>
+    <Toggle label="mask" checked={v.showMask} onchange={(on) => { v.showMask = on; }}
+            title="masked detector pixels: inpainted (red), beam stop (blue)" />
+    <Toggle label="k axes" checked={v.showAxes} onchange={(on) => { v.showAxes = on; }}
+            title="k axes through the DP centre (kx → right, ky → down, detector frame)" />
+    <span class="spacer"></span>
+    <Select label="k in" value={v.kUnit} options={unitOptions} onchange={(u) => v.setKUnit(u as KUnit)}
+            title="unit for k: readout, axes, detector parameters and k values in the info tables" />
+  </Toolbar>
+  <div class="image">
+    <ImageView bind:this={view} image={v.dp?.image ?? null} display={v.dpDisplay} {overlay}
+               cursor={v.tool === "none" ? "crosshair" : "cell"}
+               onhover={(p) => v.dpHover(p)} ondown={(p) => v.vdDown(p)} onmove={(p) => v.vdMove(p)}
+               onup={(p) => v.vdUp(p)} onclick={() => v.vdUp(null)} oncancel={() => v.cancelDrag()} onstats={(s) => v.onStats("dp", s)} />
+  </div>
+  <Toolbar label="virtual detector">
+    <Segmented label="virtual detector" value={v.tool.startsWith("preset:") ? "preset" : v.tool}
+               onchange={(t) => v.setTool(t === "preset" ? "preset:0" : t)} options={[
+      { value: "none", label: "off", title: "no virtual detector" },
+      { value: "ring", label: "ring", title: "ring around the DP centre; drag radially" },
+      { value: "disk", label: "disk", title: "drag from the centre outwards" },
+      { value: "rect", label: "rect", title: "drag corners" },
+      ...(v.presets.length ? [{ value: "preset", label: v.preset?.name ?? v.presets[0].name,
+                                title: "detector of the dataset's analysis" }] : [])]} />
+    {#if v.presets.length > 1}
+      <Popover ariaLabel="detector presets" title="detectors of the dataset's analysis" heading="presets" class="ghost icon"
+               bind:open={presetsOpen}>
+        {#each v.presets as p, i (i)}
+          <button type="button" class:ghost={v.tool !== `preset:${i}`} title={v.presetText(i)}
+                  onclick={() => { v.setTool(`preset:${i}`); presetsOpen = false; }}>{p.name}</button>
+        {/each}
+      </Popover>
+    {/if}
+    <span class="grow muted" title={v.vdLine}>{v.vdText}</span>
+    {#if v.vdBadge}<span class="badge mono" class:bad={v.vdBadge === "failed"} title={v.vdLine}>{v.vdBadge}</span>{/if}
+    {#if v.virt}
+      <button type="button" class="ghost icon" aria-label="cancel the virtual image" title="cancel"
+              onclick={() => v.cancelVirtual()}><Icon name="close" /></button>
+    {/if}
+    <button type="button" class="primary" disabled={!v.det || v.status.state === "mismatch"}
+            title="compute the virtual image of this detector (a new image cancels the running one)"
+            onclick={() => v.compute()}>compute</button>
+  </Toolbar>
+  <div class="readout" class:vd={!v.dpReadout}>{v.dpReadout || v.vdLine}</div>
+</Panel>
+
+<style>
+  .image {
+    position: relative; flex: 1; min-height: 160px; border-radius: var(--radius-sm); overflow: hidden;
+    --view-bg: var(--image-bg);
+  }
+  .row { display: flex; align-items: center; gap: 6px; }
+  .readout.vd { color: var(--fg-muted); opacity: .85; }
+  .badge { color: var(--fg-muted); font-size: var(--text-xs); }
+  .badge.bad { color: var(--bad); }
+  .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+</style>
