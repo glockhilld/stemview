@@ -223,8 +223,8 @@ export class Viewer {
     const ds = this.ds;
     if (!ds) return "";
     const c = ds.calib;
-    return `scan ${ds.shape[0]}×${ds.shape[1]} · ${ds.n_poses} pose(s) · ` +
-      (c.k_per_px ? `${c.k_per_px} ${c.k_unit}/px` : "k uncalibrated") + (c.ht_kv ? ` · ${c.ht_kv} kV` : "") +
+    return `scan ${ds.shape[0]}×${ds.shape[1]}${ds.scan_from ? ` (${ds.scan_from})` : ""} · ${ds.n_poses} pose(s) · ` +
+      (c.k_per_px ? `${+c.k_per_px.toPrecision(5)} ${c.k_unit}/px${c.source?.k_per_px === "file" ? " (from the file)" : ""}` : "k uncalibrated") + (c.ht_kv ? ` · ${c.ht_kv} kV` : "") +
       ` · centre (${c.centre.map((v) => v.toFixed(1)).join(", ")})`;
   });
 

@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from . import __version__
-from .config import DatasetConfig, read_config
+from .config import DatasetConfig, data_config, dump_toml, is_config, portable, read_config
 from .data import Dataset
 from .detectors import KINDS, MAX_DETECTORS, describe, detector_weight, normalize_detector
 from .errors import ConfigError
@@ -49,11 +49,12 @@ def schema() -> dict:
                 detectors=KINDS, cmaps=list(CMAPS), scales=list(SCALES))
 
 
-def load(files, only=None) -> tuple[dict[str, Dataset], list[str]]:
-    """Datasets of the config files (id -> Dataset) and the problems of those that did not load, one line each."""
+def load(files, only=None, source=None) -> tuple[dict[str, Dataset], list[str]]:
+    """Datasets of the config / data files (id -> Dataset) and the problems of those that did not load, one line each.
+    `source`: reader options for data files."""
     datasets, errors = {}, []
     for f in files:
-        for c in read_config(f):
+        for c in read_config(f, source):
             if isinstance(c, ConfigError):
                 errors.append(str(c))
             elif only and c.id not in only:
@@ -72,16 +73,19 @@ def load(files, only=None) -> tuple[dict[str, Dataset], list[str]]:
 
 
 def describe_dataset(ds: Dataset) -> dict:
-    """Dataset meta (protocol v1) + the config file it came from."""
-    return jsonable(dict(ds.meta(), config=ds.cfg.origin, pacbed=ds.pacbed is not None))
+    """Dataset meta (protocol v1), the config it came from and what the readers found in the data files."""
+    return jsonable(dict(ds.meta(), config=ds.cfg.origin, pacbed=ds.pacbed is not None,
+                         source=dict(reader=ds.cfg.source.reader, poses=ds.cfg.source.poses,
+                                     metadata=[getattr(r, "metadata", None) for r in ds.poses])))
 
 
-def open_dataset(config, dataset: str | None = None) -> Dataset:
-    """The dataset of a config file (`dataset`: its id, needed only when the file holds several)."""
+def open_dataset(config, dataset: str | None = None, source: dict | None = None) -> Dataset:
+    """The dataset of a config or data file (`dataset`: its id, needed only when a config holds several; `source`:
+    reader options for a data file, e.g. {"scan": [256, 256]})."""
     from .cli import config_files
 
     datasets, errors = load(config_files([config] if isinstance(config, (str, Path)) else config),
-                            [dataset] if dataset else None)
+                            [dataset] if dataset else None, source)
     if dataset is None and len(datasets) > 1:
         raise ConfigError(f"several datasets ({', '.join(datasets)}): pick one with --dataset ID")
     if datasets:                                   # the one asked for (`only`), or the only one
@@ -90,6 +94,37 @@ def open_dataset(config, dataset: str | None = None) -> Dataset:
         return next(iter(datasets.values()))
     what = f"no dataset {dataset!r} loaded" if dataset else "no dataset loaded"
     raise ConfigError("\n".join([what, *errors]) if errors else what)
+
+
+def init(file, output=None, source=None, force=False) -> dict:
+    """The config of a data file, checked by opening it: {"toml", "file" (written, or null), "dataset"}. The scan shape
+    and the calibration the file holds are written out, so the config keeps its meaning if the file is renamed."""
+    from .cli import config_files
+
+    (path,) = config_files([file])
+    if str(path).lower().endswith(".toml") and is_config(path):
+        raise ConfigError(f"{file} is a config already")
+    ds = open_dataset(file, source=source)
+    reader, out = ds.poses[0], None if output is None else Path(output).expanduser()
+    cfg = data_config(file, source)
+    if (getattr(reader, "metadata", None) or {}).get("scan_from"):
+        cfg["source"]["scan"] = list(ds.shape)
+    pose = cfg["source"]["poses"][0]
+    cfg["source"]["poses"] = [pose if out is None else portable(pose, out.parent)]
+    if out is not None:
+        cfg["id"] = out.stem
+    calib = {k: getattr(ds.calib, k) for part, unit in (("k_per_px", "k_unit"), ("ht_kv", None), ("scan_step", "scan_unit"))
+             if ds.calib_source[part] == "file" for k in (part, unit) if k}
+    text = dump_toml(cfg | ({"calib": calib} if calib else {}))
+    if out is not None:
+        try:
+            with open(out, "w" if force else "x") as f:
+                f.write(text)
+        except FileExistsError:
+            raise ConfigError(f"{out} exists (use --force to overwrite it)") from None
+        except OSError as e:
+            raise ConfigError(f"{out}: {e}") from None
+    return dict(toml=text, file=None if out is None else str(out), dataset=describe_dataset(ds))
 
 
 # --------------------------------------------------------------------------- data

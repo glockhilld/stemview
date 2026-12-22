@@ -25,6 +25,7 @@ export interface Calib {
   inv_nm_per_px: number;                     // 0 = not available
   scan_step: number;
   scan_unit: string;
+  source?: Record<"k_per_px" | "ht_kv" | "scan_step", "config" | "file" | null>;   // null = unknown
 }
 
 export interface LayerInfo {
@@ -60,6 +61,7 @@ export interface DatasetMeta {
   detectors: DetectorPreset[];
   plugins: { id: string; type: string }[];
   preview: boolean;                          // virtual requests with `preview` are answered (live while dragging)
+  scan_from?: string | null;                 // a frame stack: what its scan shape comes from ("assumed square", ...)
 }
 
 /** Bright-field disk fitted to the mean pattern (/detector, header X-Fit), or why there is none. */
