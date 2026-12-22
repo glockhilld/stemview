@@ -20,20 +20,14 @@ import numpy as np
 from . import __version__
 from .config import DatasetConfig, read_config
 from .data import Dataset
+from .detectors import KINDS, MAX_DETECTORS, describe, detector_weight, normalize_detector
 from .errors import ConfigError
 from .plugins import available_plugins, plugin_class
-from .protocol import PROTOCOL
+from .protocol import PROTOCOL, jsonable
 from .readers import available_readers
 from .render import CMAPS, SCALES, to_rgb, write_png
-from .server import MAX_DETECTORS, describe, detector_weight, jsonable, normalize_detector, plugin_result
 
 log = logging.getLogger("stemview")
-DETECTORS = {                                  # docs/protocol-v1.md; all lengths in detector px
-    "ring": {"required": ["r1"], "optional": {"r0": 0, "cy": "calib.centre", "cx": "calib.centre"}},
-    "disk": {"required": ["r1"], "optional": {"cy": "calib.centre", "cx": "calib.centre"}},
-    "rect": {"required": ["y0", "y1", "x0", "x1"], "optional": {}},
-    "spots": {"required": ["points", "r"], "optional": {}},
-}
 
 
 # --------------------------------------------------------------------------- what is installed, what a config says
@@ -52,7 +46,7 @@ def schema() -> dict:
         except Exception as e:                                     # noqa: BLE001  a broken third-party plugin
             plugins[name] = {"error": f"{type(e).__name__}: {e}"}
     return dict(config=DatasetConfig.model_json_schema(), plugins=plugins, readers=available_readers(),
-                detectors=DETECTORS, cmaps=list(CMAPS), scales=list(SCALES))
+                detectors=KINDS, cmaps=list(CMAPS), scales=list(SCALES))
 
 
 def load(files, only=None) -> tuple[dict[str, Dataset], list[str]]:
@@ -124,7 +118,7 @@ def dp(ds: Dataset, y: int, x: int, h: int = 1, w: int = 1, poses=None, inpaint:
     info = dict(dataset=ds.id, kind="dp", rect=dict(y0=y, y1=y + h, x0=x, x1=x + w), frames=int(n),
                 poses=list(poses) if poses is not None else None, inpaint=bool(inpaint and ds.correction.has_inpaint),
                 stats=stats(img), argmax=[int(iy), int(ix)], centre=list(ds.calib.centre),
-                seconds=round(time.perf_counter() - t0, 3), result=plugin_result(ds, y, y + h, x, x + w))
+                seconds=round(time.perf_counter() - t0, 3), result=ds.result(y, y + h, x, x + w))
     return img, jsonable(info)
 
 
@@ -146,22 +140,11 @@ def virtual(ds: Dataset, dets: list[dict], inpaint: bool = True, cache=None):
     try:
         dets = [normalize_detector(presets[d] if isinstance(d, str) and d in presets else d, ds) for d in dets]
     except (ValueError, KeyError, TypeError) as e:
-        raise ConfigError(f"{ds.id}: detector: {e} (kinds: {', '.join(DETECTORS)}; presets: "
+        raise ConfigError(f"{ds.id}: detector: {e} (kinds: {', '.join(KINDS)}; presets: "
                           f"{', '.join(presets) or 'none'})") from None
     w = np.stack([detector_weight(d, ds) for d in dets])
-    K, t0, key, img = len(dets), time.perf_counter(), None, None
-    if cache is not None:
-        key = ds.virtual_key(w, inpaint)
-        img = cache.get(key)
-        if img is not None and K == 1 and img.shape == ds.shape:
-            img = img[None]                                            # single images are stored (ny, nx)
-        if img is not None and (img.shape != (K, *ds.shape) or img.dtype != np.float32):
-            img = None
-    cached = img is not None
-    if not cached:
-        img = ds.virtual(w, inpaint)
-        if key is not None:
-            cache.put(key, img[0] if K == 1 else img)
+    t0 = time.perf_counter()
+    img, cached = ds.virtual_cached(w, inpaint, cache)
     info = dict(dataset=ds.id, kind="virtual", detectors=dets, names=[describe(d, ds) for d in dets],
                 pixels=[int(m.sum()) for m in w], inpaint=bool(inpaint and ds.correction.has_inpaint),
                 cached=cached, seconds=round(time.perf_counter() - t0, 3), stats=[stats(a) for a in img])

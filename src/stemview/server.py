@@ -22,7 +22,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 import signal
 import struct
 import time
@@ -38,9 +37,9 @@ import tornado.websocket
 from . import __version__
 from .config import ConfigError
 from .data import Dataset, Layer
-from .overlay import kv, result
+from .detectors import describe, detector_weight, request_detectors
 from .plugins import available_plugins
-from .protocol import PROTOCOL
+from .protocol import PROTOCOL, jsonable
 from .readers import available_readers
 
 log = logging.getLogger("stemview")
@@ -52,7 +51,6 @@ DP_POOL = ThreadPoolExecutor(4, thread_name_prefix="dp")
 VIRT_POOL = ThreadPoolExecutor(1, thread_name_prefix="virtual")     # one numba parallel kernel at a time
 TRUSTED_ORIGINS = {"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"}   # Tauri shell
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
-MAX_DETECTORS = 8                       # virtual images per request
 DP_DTYPES = ("u2",)                     # DP value types a client may accept in hello besides f4
 WS_COMPRESSION = {"compression_level": 1, "mem_level": 8}    # permessage-deflate: ~3x smaller DPs, ~1-10 ms
 CLOSE_PROTOCOL = 4001                   # WebSocket close code: client and server speak different protocols
@@ -88,25 +86,6 @@ def pack(header: dict, payload: bytes = b"") -> bytes:
     return struct.pack("<I", len(h) + pad) + h + b" " * pad + payload
 
 
-def jsonable(o):
-    """Plain JSON values: numpy scalars / arrays -> Python numbers / lists, non-finite floats -> None (JSON has no
-    NaN; plugin results go through here so a stray NaN cannot make pack() fail)."""
-    if isinstance(o, dict):
-        return {k: jsonable(v) for k, v in o.items()}
-    if isinstance(o, (list, tuple)):
-        return [jsonable(v) for v in o]
-    if isinstance(o, np.ndarray):
-        return jsonable(o.tolist())
-    if isinstance(o, (bool, np.bool_)):
-        return bool(o)
-    if isinstance(o, (int, np.integer)):
-        return int(o)
-    if isinstance(o, (float, np.floating)):
-        f = float(o)
-        return f if math.isfinite(f) else None
-    return o
-
-
 def dp_values(v: np.ndarray, accept=()) -> tuple[str, bytes]:
     """DP pixel values as payload bytes: "u2" (uint16) when the client accepts it and every value is a whole
     number in 0..65535 (DPs without inpainting: counts), else "f4" (float32)."""
@@ -121,95 +100,6 @@ def finite_range(a):
         return [0.0, 1.0]
     lo, hi = np.percentile(v, [0.5, 99.5])
     return [float(lo), float(hi)]
-
-
-def _num(det, key, default=None):
-    v = det.get(key, default)
-    if v is None:
-        raise ValueError(f"{det['kind']} detector needs {key!r}")
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
-        raise ValueError(f"detector {key!r} must be a number, got {v!r}")
-    return v
-
-
-def normalize_detector(det, ds: Dataset) -> dict:
-    """Check a detector description up front and fill in the defaults (ring: r0 = 0; ring / disk: centre =
-    DP centre), so that errors are reported before computing and describe() sees every key."""
-    if not isinstance(det, dict):
-        raise ValueError(f"detector must be an object, got {det!r}")
-    kind = det.get("kind")
-    if kind in ("ring", "disk"):
-        out = dict(kind=kind, cy=_num(det, "cy", float(ds.centre[0])), cx=_num(det, "cx", float(ds.centre[1])),
-                   r1=_num(det, "r1"))
-        if kind == "ring":
-            out["r0"] = _num(det, "r0", 0)
-        return out
-    if kind == "rect":
-        return dict(kind=kind, **{k: _num(det, k) for k in ("y0", "y1", "x0", "x1")})
-    if kind == "spots":
-        pts = det.get("points")
-        if not isinstance(pts, list) or not all(isinstance(p, (list, tuple)) and len(p) == 2 for p in pts):
-            raise ValueError("spots detector needs 'points': a list of [y, x]")
-        return dict(kind=kind, points=[[_num({"kind": kind, "p": v}, "p") for v in p] for p in pts], r=_num(det, "r"))
-    raise ValueError(f"unknown detector {kind}")
-
-
-def detector_weight(det, ds: Dataset):
-    """Detector shape -> float32 weight (sy, sx) in the frame-0 detector."""
-    det = normalize_detector(det, ds)
-    sy, sx = ds.sig_shape
-    yy, xx = np.mgrid[:sy, :sx]
-    kind = det["kind"]
-    if kind in ("ring", "disk"):
-        r = np.hypot(yy - det["cy"], xx - det["cx"])
-        r0 = det["r0"] if kind == "ring" else 0
-        return ((r >= r0) & (r < det["r1"])).astype(np.float32)
-    if kind == "rect":
-        w = np.zeros((sy, sx), np.float32)
-        w[max(int(det["y0"]), 0):int(det["y1"]), max(int(det["x0"]), 0):int(det["x1"])] = 1
-        return w
-    w = np.zeros((sy, sx), bool)            # spots: disks of radius r around a list of points
-    for cy, cx in det["points"]:
-        w |= np.hypot(yy - cy, xx - cx) < det["r"]
-    return w.astype(np.float32)
-
-
-def request_detectors(req, ds) -> list[dict]:
-    """The normalized detectors of a virtual request: `det` (one) or `dets` (1 to MAX_DETECTORS)."""
-    if "dets" not in req:
-        return [normalize_detector(req["det"], ds)]
-    if "det" in req:
-        raise ValueError("give 'det' or 'dets', not both")
-    dets = req["dets"]
-    if not isinstance(dets, list) or not 1 <= len(dets) <= MAX_DETECTORS:
-        raise ValueError(f"'dets' must be a list of 1 to {MAX_DETECTORS} detectors")
-    return [normalize_detector(d, ds) for d in dets]
-
-
-def plugin_result(ds: Dataset, y0, y1, x0, x1):
-    """Merged plugin result for a grid rectangle (point() for one pixel, region() for more), JSON-ready. A failing
-    plugin does not cost the user the DP: its error is shown as a note in the info panel."""
-    try:
-        r = ds.point(y0, x0) if (y1 - y0) * (x1 - x0) == 1 else ds.region(y0, y1, x0, x1)
-        return jsonable(r)
-    except Exception as e:                    # noqa: BLE001
-        log.exception("%s: plugin result for y %d:%d, x %d:%d failed", ds.id, y0, y1, x0, x1)
-        return result(tables=[kv("plugin error", [], note=f"{type(e).__name__}: {e}")])
-
-
-def describe(det, ds):
-    det = normalize_detector(det, ds)
-    k = det["kind"]
-    if k == "ring":
-        s = f"ring {det['r0']:.0f}-{det['r1']:.0f} px"
-        if ds.mrad_per_px:
-            s += f" ({det['r0'] * ds.mrad_per_px:.0f}-{det['r1'] * ds.mrad_per_px:.0f} mrad)"
-        return s
-    if k == "disk":
-        return f"disk r {det['r1']:.0f} px @({det['cy']:.0f},{det['cx']:.0f})"
-    if k == "rect":
-        return f"rect y{det['y0']:.0f}-{det['y1']:.0f} x{det['x0']:.0f}-{det['x1']:.0f}"
-    return f"{len(det['points'])} disks r {det['r']:.0f}"
 
 
 class Base(HostCheck, tornado.web.RequestHandler):
@@ -348,7 +238,7 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
         poses = req.get("poses")
         t0 = time.perf_counter()
         dp = self.loop.run_in_executor(DP_POOL, ds.dp, y0, y1, x0, x1, poses, req.get("inpaint", True))
-        res = self.loop.run_in_executor(DP_POOL, plugin_result, ds, y0, y1, x0, x1)       # in parallel
+        res = self.loop.run_in_executor(DP_POOL, ds.result, y0, y1, x0, x1)       # in parallel
         img, n = await dp
         res = await res
         flat = img.ravel()
@@ -396,31 +286,10 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
             snap = img.copy()
             self.loop.add_callback(self.safe_write, pack(frame(snap, done), snap.astype("<f4").tobytes()))
 
-        def compute():
-            key = img = None
-            if self.cache is not None:                    # a cache problem never fails the request
-                try:
-                    key = ds.virtual_key(w, inpaint)
-                    img = self.cache.get(key)
-                except Exception:                         # noqa: BLE001
-                    log.warning("%s: virtual cache lookup failed", ds.id, exc_info=True)
-                if img is not None and K == 1 and img.shape == (ny, nx):
-                    img = img[None]                       # single images are stored (ny, nx), as in M1
-                if img is not None and (img.shape != (K, ny, nx) or img.dtype != np.float32):
-                    log.warning("%s: ignoring a cached image of shape %s", ds.id, img.shape)
-                    img = None
-                if img is not None:
-                    log.info("%s: %s from the disk cache", ds.id, "; ".join(labels))
-                    return img
-            img = ds.virtual(w, inpaint, cancel=cancelled, progress=progress)
-            if img is not None and key is not None:
-                try:
-                    self.cache.put(key, img[0] if K == 1 else img)
-                except Exception:                         # noqa: BLE001
-                    log.warning("%s: virtual cache store failed", ds.id, exc_info=True)
-            return img
-
-        img = await self.loop.run_in_executor(VIRT_POOL, compute)
+        img, cached = await self.loop.run_in_executor(
+            VIRT_POOL, lambda: ds.virtual_cached(w, inpaint, self.cache, cancelled, progress))
+        if cached:
+            log.info("%s: %s from the disk cache", ds.id, "; ".join(labels))
         if img is None or cancelled():
             return
         stamp, lids = int(time.time() * 1000), []

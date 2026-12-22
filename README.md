@@ -314,13 +314,14 @@ locks, set `HDF5_USE_FILE_LOCKING=FALSE`.
 | `src/stemview/daemon.py` | background servers: `serve --detach`, `stop`, `status` (pid and log files) |
 | `src/stemview/config.py` | config format v1 (pydantic models, array references), legacy conversion |
 | `src/stemview/readers/` | `Reader` protocol and registry; `raw_csr.py`, `hdf5.py`; `testing.py` (conformance check) |
-| `src/stemview/core/` | `stack.py` (multi-pose alignment), `correction.py` (mask / inpainting), `calibration.py` (centre, k units, electron wavelength), `cache.py` (virtual-image disk cache) |
+| `src/stemview/core/` | `kernels.py` (every numba kernel), `stack.py` (multi-pose alignment), `correction.py` (mask / inpainting), `calibration.py` (centre, k units, electron wavelength), `cache.py` (virtual-image disk cache) |
 | `src/stemview/data.py` | `Dataset`: readers + stack + correction + calibration + layers |
 | `src/stemview/layers.py` | real-space layers (2D maps on the dataset grid) |
 | `src/stemview/plugins/` | plugin interface and registry; `spot_strain.py` (spot-fit and strain results) |
 | `src/stemview/overlay.py` | builders for overlay primitives and info tables |
 | `src/stemview/server.py` | tornado routes and the WebSocket protocol |
-| `src/stemview/protocol.py` | wire-protocol version shared by server and client |
+| `src/stemview/detectors.py` | virtual detectors: JSON description to weights |
+| `src/stemview/protocol.py` | wire-protocol version shared by server and client, JSON helper |
 | `src/stemview/errors.py` | exceptions shared by the CLI, the config loader and the server |
 | `frontend/` | web client sources (Svelte 5, TypeScript, Vite): `src/lib/` data layer, WebGL2 views, UI components, overlay drawing; `src/panels/`, `src/App.svelte` |
 | `src/stemview/web/` | the built client (generated: `npm --prefix frontend run build`, or automatically when building a wheel) |

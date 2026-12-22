@@ -17,20 +17,16 @@ The descriptor is a TOML file; data file paths in it are relative to the descrip
 Frame f = y*nx + x holds the events ptr[f]:ptr[f+1]. Indices outside [0, sy*sx) are not checked at startup (that
 would mean reading the whole file): sum_frames reports them as an error, the virtual-image kernels skip them.
 Dtypes numba cannot use (non-native byte order, float16, bool) are converted block by block for virtual images.
-
-The kernels are numba-parallel; numba's default (workqueue) threading layer aborts the process when parallel
-kernels are launched from several threads at once, so all kernel calls of this module are serialised by a lock.
 """
 from __future__ import annotations
 
-import threading
 import tomllib
 from pathlib import Path
 
-import numba
 import numpy as np
 
-_KERNEL_LOCK = threading.Lock()         # one parallel kernel at a time (see above)
+from ..core.kernels import KERNEL_LOCK, csr_virtual_1, csr_virtual_k, scan_frames
+
 _WARM = set()                           # kernel signatures compiled by warmup()
 
 
@@ -123,27 +119,33 @@ class RawCSRReader:
             acc += cnt
         return acc, (b - a) * (d - c)
 
-    def virtual_rows(self, weights, y0, y1, x0, x1, out):
+    can_step = True
+
+    def virtual_rows(self, weights, y0, y1, x0, x1, out, step=1):
         if weights.ndim != 2 or weights.shape[1] != self.n_sig:
             raise ValueError(f"weights must have shape (K, {self.n_sig}), got {weights.shape}")
-        if out.shape != (weights.shape[0], y1 - y0, x1 - x0) or out.dtype != np.float32:
-            raise ValueError(f"out must be float32 of shape {(weights.shape[0], y1 - y0, x1 - x0)}, "
-                             f"got {out.dtype} {out.shape}")
-        a, b, c, d = self._clip(y0, y1, x0, x1)
-        if a >= b or c >= d:
-            return
-        nx = self.nav_shape[1]
+        rows = scan_frames(self.nav_shape, y0, y1, x0, x1, step)
+        if out.shape != (len(weights), *rows.shape) or out.dtype != np.float32:
+            raise ValueError(f"out must be float32 of shape {(len(weights), *rows.shape)}, got {out.dtype} {out.shape}")
+        frames = rows.ravel()
+        idx, val, base = self.idx, self.val, 0
         if self._convert:                       # only this block's events, in a dtype numba can read
-            lo, hi = int(self.ptr[a * nx + c]), int(self.ptr[(b - 1) * nx + d])
-            idx, val, base = self.idx[lo:hi].astype(self._kidx), self.val[lo:hi].astype(self._kval), lo
-        else:
-            idx, val, base = self.idx, self.val, 0
-        args = (self.ptr, idx, val, base, self.n_sig, nx, a, b, c, d, y0, x0)
-        with _KERNEL_LOCK:
-            if weights.shape[0] == 1:                                       # scalar accumulator: ~4x faster
-                _virtual_rows_1(*args, np.ascontiguousarray(weights[0], np.float32), out[0])
-            else:                                                           # (n_sig, K): a pixel's K weights adjacent
-                _virtual_rows_k(*args, np.ascontiguousarray(np.asarray(weights, np.float32).T), out)
+            inside = frames[frames >= 0]
+            if not len(inside):
+                return
+            base, hi = int(self.ptr[inside.min()]), int(self.ptr[inside.max() + 1])
+            idx, val = self.idx[base:hi].astype(self._kidx), self.val[base:hi].astype(self._kval)
+        res = np.empty((len(weights), len(frames)), np.float32)
+        self._kernel(self.ptr, idx, val, base, self.n_sig, frames, np.asarray(weights, np.float32), res)
+        out += res.reshape(out.shape)
+
+    @staticmethod
+    def _kernel(ptr, idx, val, base, n_sig, frames, w, out):
+        with KERNEL_LOCK:
+            if len(w) == 1:
+                csr_virtual_1(ptr, idx, val, base, n_sig, frames, np.ascontiguousarray(w[0]), out[0])
+            else:
+                csr_virtual_k(ptr, idx, val, base, n_sig, frames, np.ascontiguousarray(w.T), out)
 
     def warmup(self):
         """Compile the kernels for this reader's array types on a one-event in-memory scan (not the data)."""
@@ -153,50 +155,10 @@ class RawCSRReader:
             return
         idx, val = np.zeros(1, self._kidx), np.ones(1, self._kval)
         idx.setflags(write=not ro[0]); val.setflags(write=not ro[1])     # read-only memmaps: another signature
-        args = (np.array([0, 1], np.int64), idx, val, 0, 1, 1, 0, 1, 0, 1, 0, 0)
-        with _KERNEL_LOCK:
-            _virtual_rows_1(*args, np.zeros(1, np.float32), np.zeros((1, 1), np.float32))
-            _virtual_rows_k(*args, np.zeros((1, 2), np.float32), np.zeros((2, 1, 1), np.float32))
+        for k in (1, 2):
+            self._kernel(np.array([0, 1], np.int64), idx, val, 0, 1, np.zeros(1, np.int64), np.zeros((k, 1), np.float32),
+                         np.zeros((k, 1), np.float32))
         _WARM.add(sig)
-
-
-@numba.njit(parallel=True, nogil=True, cache=True)
-def _virtual_rows_1(ptr, idx, val, base, n_sig, ncols, a, b, c, d, y0, x0, w, out):
-    """out[y - y0, x - x0] += sum_q w[idx[q]] * val[q] over the events q of frame (y, x), for y in [a, b),
-    x in [c, d); idx / val hold the events from number `base` on. Per frame the sum is accumulated in float64
-    (in event order) and added to out once. Events with an index outside [0, n_sig) are skipped."""
-    for i in numba.prange(b - a):
-        y = a + i
-        for x in range(c, d):
-            f = y * ncols + x
-            acc = 0.0
-            for q in range(ptr[f] - base, ptr[f + 1] - base):
-                p = idx[q]
-                if p < 0 or p >= n_sig:
-                    continue
-                acc += w[p] * val[q]
-            out[y - y0, x - x0] += acc
-
-
-@numba.njit(parallel=True, nogil=True, cache=True)
-def _virtual_rows_k(ptr, idx, val, base, n_sig, ncols, a, b, c, d, y0, x0, wt, out):
-    """K detectors at once, wt = weights.T (n_sig, K); same arithmetic per detector as _virtual_rows_1."""
-    K = wt.shape[1]
-    for i in numba.prange(b - a):
-        y = a + i
-        acc = np.empty(K, np.float64)
-        for x in range(c, d):
-            f = y * ncols + x
-            acc[:] = 0.0
-            for q in range(ptr[f] - base, ptr[f + 1] - base):
-                p = idx[q]
-                if p < 0 or p >= n_sig:
-                    continue
-                v = val[q]
-                for k in range(K):
-                    acc[k] += wt[p, k] * v
-            for k in range(K):
-                out[k, y - y0, x - x0] += acc[k]
 
 
 def open_raw_csr(location: str, **options) -> RawCSRReader:

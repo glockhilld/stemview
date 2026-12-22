@@ -21,6 +21,7 @@ from .core.cache import data_fingerprint
 from .layers import Layer
 from .overlay import kv, merge, result
 from .plugins import PluginContext, plugin_class
+from .protocol import jsonable
 from .readers import open_reader
 from .readers.raw_csr import RawCSRReader
 
@@ -215,6 +216,16 @@ class Dataset:
         return merge(self._call(p, "region", p.region, self._error_result(p), gy0, gy1, gx0, gx1)
                      for p in self.plugins)
 
+    def result(self, gy0, gy1, gx0, gx1) -> dict | None:
+        """The plugins' result for a grid rectangle (point() for one pixel, region() for more), JSON-ready. A failure
+        does not cost the user the DP: it is shown as a note in the info panel."""
+        try:
+            return jsonable(self.point(gy0, gx0) if (gy1 - gy0) * (gx1 - gx0) == 1 else
+                            self.region(gy0, gy1, gx0, gx1))
+        except Exception as e:                                          # noqa: BLE001
+            log.exception("%s: plugin result for y %d:%d, x %d:%d failed", self.id, gy0, gy1, gx0, gx1)
+            return result(tables=[kv("plugin error", [], note=f"{type(e).__name__}: {e}")])
+
     # ------------------------------------------------------------------ data access
     def dp(self, gy0, gy1, gx0, gx1, poses=None, inpaint=True):
         """Sum over the grid rectangle and the poses of inpainted, frame-0 aligned frames: (float32 (sy, sx), n)."""
@@ -233,6 +244,30 @@ class Dataset:
         prog = progress if progress is None or not single else (lambda img, done: progress(img[0], done))
         img = self.stack.virtual(w.reshape(-1, self.n_sig), inpaint, block, cancel, prog)
         return img[0] if img is not None and single else img
+
+    def virtual_cached(self, weights, inpaint=True, cache=None, cancel=None, progress=None):
+        """virtual() of (K, sy, sx) weights through a VirtualCache (None: no cache): ((K, ny, nx) float32 or None if
+        cancelled, True if it came from the cache). A cache problem is logged and never fails the request."""
+        K, key = len(weights), None
+        if cache is not None:
+            try:
+                key = self.virtual_key(weights, inpaint)
+                img = cache.get(key)
+                if img is not None and K == 1 and img.shape == self.shape:
+                    img = img[None]                                     # single images are stored (ny, nx)
+                if img is not None and img.shape == (K, *self.shape) and img.dtype == np.float32:
+                    return img, True
+                if img is not None:
+                    log.warning("%s: ignoring a cached image of shape %s", self.id, img.shape)
+            except Exception:                                           # noqa: BLE001
+                log.warning("%s: virtual cache lookup failed", self.id, exc_info=True)
+        img = self.virtual(weights, inpaint, cancel=cancel, progress=progress)
+        if img is not None and key is not None:
+            try:
+                cache.put(key, img[0] if K == 1 else img)
+            except Exception:                                           # noqa: BLE001
+                log.warning("%s: virtual cache store failed", self.id, exc_info=True)
+        return img, False
 
     def virtual_key(self, weight, inpaint=True) -> str:
         """Disk-cache key of a virtual image: data fingerprint, alignment and the exact per-pose kernel weights
