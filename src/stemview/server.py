@@ -6,7 +6,8 @@ REST (a trailing slash is optional on every route)
   GET /api/v1/info                           -> {"name", "version", "protocol", "readers", "plugins"}
   GET /api/v1/datasets/                      -> [meta, ...]
   GET /api/v1/datasets/<id>/layers/<layer>   -> float32 image (headers X-Shape, X-Range)
-  GET /api/v1/datasets/<id>/detector         -> float32 PACBED + uint8 mask (1 = inpainted, 2 = beam stop)
+  GET /api/v1/datasets/<id>/detector         -> float32 mean pattern + uint8 mask (1 = inpainted, 2 = beam
+                                                stop); headers X-Frames, X-Fit, X-Detectors
   GET /api/v1/datasets/<id>/overlay          -> [prim, ...] static overlay primitives of all plugins
 WebSocket /api/v1/datasets/<id>/ws           (same-origin browsers, the Tauri shell, and clients without Origin)
   client -> {"op": "hello", "protocol", "accept": ["u2"]?}  -> hello (+ accepted DP dtypes), or error + close 4001
@@ -139,11 +140,11 @@ class DatasetsHandler(Base):
 
 
 class LayerHandler(Base):
-    def get(self, did, lid):
+    async def get(self, did, lid):
         ds = self.ds(did)
         if lid not in ds.layers:
             raise tornado.web.HTTPError(404)
-        a = ds.layers[lid].array()
+        a = await asyncio.get_running_loop().run_in_executor(DP_POOL, ds.layers[lid].array)    # may compute or read
         self.set_header("Content-Type", "application/octet-stream")
         self.set_header("X-Shape", json.dumps(list(a.shape)))
         self.set_header("X-Range", json.dumps(finite_range(a)))
@@ -151,11 +152,13 @@ class LayerHandler(Base):
 
 
 class DetectorHandler(Base):
-    def get(self, did):
+    async def get(self, did):
         ds = self.ds(did)
-        pac = ds.pacbed if ds.pacbed is not None else np.zeros(ds.sig_shape, np.float32)
+        ov = await asyncio.get_running_loop().run_in_executor(DP_POOL, ds.overview)          # reads data the first time
         self.set_header("Content-Type", "application/octet-stream")
-        self.write(pac.astype("<f4").tobytes() + ds.correction.codes().tobytes())
+        for name, value in (("X-Frames", ov.frames), ("X-Fit", ov.fit), ("X-Detectors", ov.detectors)):
+            self.set_header(name, json.dumps(jsonable(value)))
+        self.write(ov.pattern.astype("<f4").tobytes() + ds.correction.codes().tobytes())
 
 
 class OverlayHandler(Base):

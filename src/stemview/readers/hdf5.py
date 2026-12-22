@@ -124,6 +124,7 @@ class HDF5Reader:
         self.dataset = ds.name
         self.axes = order
         self.dtype = ds.dtype
+        self.nbytes = ds.size * ds.dtype.itemsize
         size = dict(zip(order, ds.shape))
         self.nav_shape = (int(size["ny"]), int(size["nx"]))
         self.sig_shape = (int(size["sy"]), int(size["sx"]))

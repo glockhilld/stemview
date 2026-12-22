@@ -13,6 +13,8 @@ inpaint=False, shows their raw values.
 """
 from __future__ import annotations
 
+import time
+
 import numpy as np
 
 from .correction import Correction
@@ -111,6 +113,22 @@ class Stack:
                 acc = self.correction.inpaint(acc)
             out += self.to_frame0(acc.reshape(self.sig_shape), k); n += nk
         return out.astype(np.float32), n
+
+    def sampled_sum(self, most=1024, seconds=2.0):
+        """dp() over up to `most` evenly spaced grid positions instead of all: (float32 (sy, sx), n). Stops after
+        `seconds` (compressed data can be slow); the positions are taken in a fixed random order."""
+        step = max(1, int(np.ceil(np.sqrt(self.shape[0] * self.shape[1] / most))))
+        pos = [(y, x) for y in range(step // 2, self.shape[0], step) for x in range(step // 2, self.shape[1], step)] \
+            or [(self.shape[0] // 2, self.shape[1] // 2)]
+        acc, n, t0 = np.zeros((self.n_poses, self.n_sig)), 0, time.perf_counter()
+        for i in np.random.default_rng(0).permutation(len(pos)):
+            y, x = pos[i]
+            for k, r in enumerate(self.readers):
+                a, m = r.sum_frames(*self.pose_rect(k, y, y + 1, x, x + 1))
+                acc[k] += a; n += m
+            if time.perf_counter() - t0 > seconds:
+                break
+        return self.aligned_sum(acc).astype(np.float32), n
 
     def pose_weights(self, weights, inpaint=True):
         """Frame-0 detector weights (K, n_sig) -> per pose the float32 effective weights in that pose's frame."""

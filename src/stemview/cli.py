@@ -16,6 +16,7 @@ Headless (no server, no browser; for scripts and AI agents): one JSON object on 
     stemview dp      CONFIG --y Y --x X [--h H] [--w W] [--pose K ...] [--no-inpaint] [-o OUT.npy|OUT.png]
     stemview layer   CONFIG LAYER [-o OUT.npy|OUT.png]
     stemview virtual CONFIG --det JSON|PRESET [--det ...] [--no-inpaint] [--no-cache] [-o OUT.npy|OUT.png]
+    stemview calibrate CONFIG [-o OUT.npy|OUT.png]         mean pattern, bright-field disk, detectors made from it
         common: [--dataset ID] [--cmap NAME] [--scale linear|sqrt|log] [--percentile LO HI] [--zoom N]
 
 Exit codes: 0 ok, 1 error (`stemview: error: ...` on stderr; commands that print JSON also print
@@ -257,6 +258,13 @@ def cmd_virtual(a) -> int:
     return _finish(a, img, info)
 
 
+def cmd_calibrate(a) -> int:
+    from . import headless
+
+    img, info = headless.calibrate(headless.open_dataset(a.config, a.dataset))
+    return _finish(a, img, info, scale="log")
+
+
 def _query_parser(sub, name, func, text, description):
     p = sub.add_parser(name, help=text, description=description)
     p.add_argument("config", metavar="CONFIG", help="dataset TOML file (or a directory of them, with --dataset)")
@@ -279,7 +287,7 @@ def _output_args(p, what):
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="stemview", description="Live 4D-STEM data viewer (tornado + browser client)",
-                                 epilog="Scripts and AI agents: info, schema, dp, layer and virtual need no server and "
+                                 epilog="Scripts and AI agents: info, schema, dp, layer, virtual and calibrate need no server and "
                                         "print one JSON object on stdout (errors: exit 1 and {\"ok\": false, "
                                         "\"error\": ...}); start with `stemview info CONFIG`. Guide: AGENTS.md")
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -378,11 +386,18 @@ def build_parser() -> argparse.ArgumentParser:
                        "Virtual images over the whole scan, all detectors in one pass. Prints JSON statistics.")
     vp.add_argument("--det", action="append", required=True, metavar="JSON|PRESET",
                     help='detector in detector px, e.g. \'{"kind": "ring", "r0": 40, "r1": 90}\' (kinds: ring, disk, '
-                         'rect, spots; see `stemview schema`), or the name of a plugin preset; repeat for several')
+                         'rect, spots; see `stemview schema`), or the name of a preset: a plugin\'s, or BF, ABF, ADF, HAADF, '
+                         'total (see `calibrate`); repeat for several')
     vp.add_argument("--no-inpaint", action="store_true", help="masked pixels count as zero instead of inpainted")
     vp.add_argument("--no-cache", action="store_true", help="do not use the virtual-image disk cache")
     vp.add_argument("--cache-dir", metavar="DIR", help="cache directory (default: as `serve`)")
     _output_args(vp, "the image(s); several detectors: one .npy stack (K, ny, nx), or OUT_0.png, OUT_1.png, ...")
+
+    cp = _query_parser(sub, "calibrate", cmd_calibrate, "mean pattern and bright-field disk (JSON, .npy, .png)",
+                       "Sum the scan (or evenly spaced frames of a large one) and fit the bright-field disk: centre and "
+                       "radius in px, or the reason why there is none, and the detectors BF, ABF, ADF, HAADF made from "
+                       "it. Only reports: the config is not changed.")
+    _output_args(cp, "the mean pattern")
     return ap
 
 
