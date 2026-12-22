@@ -17,8 +17,10 @@ converters) or in dense **HDF5 / EMD** files directly from disk and lets you exp
 
 - hover over a real-space map to see the diffraction pattern (DP) at that scan position, live;
 - drag a region of interest (ROI) to see the summed DP of that region;
-- draw virtual detectors (ring, disk, rectangle, or the fitted Bragg spots) and compute virtual images
-  over the whole scan, streamed to the browser while they are being computed;
+- draw virtual detectors (ring, disk, rectangle, or the fitted Bragg spots) and watch the virtual image follow while
+  you drag them; the exact image over the whole scan replaces the preview when you let go;
+- start without any preparation: the mean pattern, the bright-field disk in it and BF / ABF / ADF / HAADF detectors
+  come from the data;
 - overlay strain maps and spot-fit results (fitted disks, reference/model positions, displacement arrows)
   produced by your own analysis pipeline.
 
@@ -74,7 +76,7 @@ stemview serve CONFIG [CONFIG ...] [--host 127.0.0.1] [--port 9123] [--only ID .
 stemview stop   [--port 9123 | --pid-file PATH] [--timeout S] [--json]
 stemview status [--port 9123 | --pid-file PATH] [--json]
 stemview convert-config OLD.toml OUTDIR [--force] [--allow-missing]
-stemview info | schema | dp | layer | virtual ...        # headless, JSON output: see below
+stemview info | schema | dp | layer | virtual | calibrate ...        # headless, JSON output: see below
 stemview --version
 ```
 
@@ -132,10 +134,12 @@ stemview schema                                       # JSON Schema of the confi
 stemview dp configs/scan1.toml --y 50 --x 500 -o dp.png             # one pattern (add --h / --w for an ROI sum)
 stemview layer configs/scan1.toml exx -o exx.npy                    # a real-space map
 stemview virtual configs/scan1.toml --det '{"kind": "ring", "r0": 40, "r1": 90}' -o adf.png
+stemview calibrate configs/scan1.toml                 # mean pattern, bright-field disk (centre, radius)
 ```
 
 `dp` also returns the plugins' tables for that pixel or region (strain, spot fits). `--det` takes the detector
-objects of the [protocol](docs/protocol-v1.md) or the name of a plugin preset, up to 8 per call; virtual images
+objects of the [protocol](docs/protocol-v1.md) or the name of a preset (a plugin's, or `BF`, `ABF`, `ADF`, `HAADF`,
+`total`), up to 8 per call; virtual images
 share the disk cache with `serve`. Errors exit with 1 and print `{"ok": false, "error": "..."}`. `serve --detach`,
 `status` and `stop` take `--json`. The same functions are importable from `stemview.headless`.
 [`AGENTS.md`](AGENTS.md) is the guide for AI agents (recipes, coordinate and unit rules, development notes).
@@ -152,7 +156,8 @@ share the disk cache with `serve`. Errors exit with 1 and print `{"ok": false, "
 | | Overlays from analysis plugins, one toggle per group. With `spot_strain`: fitted disks (green = used in the strain fit, grey dashed = not used), background annulus, reference position + (p_ref + descan), model position × (from the local deformation at that pixel), displacement arrows (magnified by the *vectors ×* factor), spot labels, reference spots. Core: DP centre, detector mask, k axes |
 | | Hover readout of k = (kx, ky), \|k\| and azimuth relative to the DP centre (kx to the right, ky down); k unit switchable between px, mrad and 1/nm (1/nm and mrad both available when `[calib]` gives `ht_kv`; used for the k axes, info tables and detector parameters); optional k axes with ticks |
 | | Hovering a plugin primitive (e.g. a spot) highlights its row in the info table and vice versa |
-| Virtual detector | ring / disk / rect (drawn on the DP) or a plugin preset (`spot_strain`: *strain spots*, the disks used in the strain fit) → computes the full virtual image, streamed block by block, and adds it to the layer list when done |
+| Virtual detector | ring / disk / rect (drawn on the DP) or a preset: BF / ABF / ADF / HAADF / total from the fitted bright-field disk, or a plugin's (`spot_strain`: *strain spots*, the disks used in the strain fit). The map follows the detector while it is dragged (a coarse *preview*; sparse and uncompressed data), then the full image is computed, streamed block by block. The next detector replaces it unless you press **keep**, which adds it to the layer list; the × next to the list removes it |
+| First look | A dataset without maps can be hovered at once and shows the bright-field image. The info panel says what the fit of the bright-field disk found, or why there is none (beam stop, no plateau, overlapping disks); it never changes the calibration |
 | Info panel | Tables from analysis plugins. `spot_strain`: strain ± σ at the pixel, descan, per-spot net counts N, background, displacement from the reference, fit residual (> 2 px highlighted); for an ROI, mean ± standard deviation of the strain over its fitted pixels |
 | URL | The view state is kept in the URL hash: `#ds=scan1&layer=rot&y=50&x=500` opens dataset `scan1` with that pixel locked; add `&h=20&w=30` to restore a locked ROI, `&k=1/nm` for the k unit |
 | Windows | The window button next to the dataset menu opens a dataset in a new browser tab, or in a new window of the desktop app; the page title names the dataset |
@@ -318,6 +323,7 @@ locks, set `HDF5_USE_FILE_LOCKING=FALSE`.
 | `src/stemview/readers/` | `Reader` protocol and registry; `raw_csr.py`, `hdf5.py`, `frames.py` (dense frames in flat files); `testing.py` (conformance check) |
 | `src/stemview/core/` | `kernels.py` (every numba kernel), `stack.py` (multi-pose alignment), `correction.py` (mask / inpainting), `calibration.py` (centre, k units, electron wavelength), `cache.py` (virtual-image disk cache) |
 | `src/stemview/data.py` | `Dataset`: readers + stack + correction + calibration + layers |
+| `src/stemview/overview.py` | the first look: mean pattern, bright-field disk fit, detectors made from it |
 | `src/stemview/layers.py` | real-space layers (2D maps on the dataset grid) |
 | `src/stemview/plugins/` | plugin interface and registry; `spot_strain.py` (spot-fit and strain results) |
 | `src/stemview/overlay.py` | builders for overlay primitives and info tables |

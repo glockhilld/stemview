@@ -83,11 +83,14 @@ describe("REST", () => {
     const buf = new Uint8Array(30);
     buf.set(new Uint8Array(pac.buffer), 0);
     buf.set(mask, 24);
-    routes["/api/v1/datasets/ds/detector"] = { body: buf.buffer };
+    const fit = { ok: true, centre: [0.5, 1], radius: 1 }, detectors = [{ name: "BF", det: { kind: "disk", cy: 0.5, cx: 1, r1: 1 } }];
+    routes["/api/v1/datasets/ds/detector"] = { body: buf.buffer, headers: {
+      "X-Frames": "[3,9]", "X-Fit": JSON.stringify(fit), "X-Detectors": JSON.stringify(detectors) } };
     const d = await fetchDetector("ds", [2, 3]);
     expect(Array.from(d.pacbed)).toEqual(Array.from(pac));
     expect(Array.from(d.mask)).toEqual(Array.from(mask));
     expect(d.hist).toEqual(histogram(pac));
+    expect([d.frames, d.fit, d.detectors]).toEqual([[3, 9], fit, detectors]);
     await expect(fetchDetector("ds", [3, 3])).rejects.toThrow(/expected 45/);
   });
 

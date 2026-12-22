@@ -4,7 +4,7 @@ import { Decoder } from "./api";
 import { encodeFrame } from "./decode";
 import { perf } from "./perf";
 import type { DpFrame, DpQuery, SocketHandlers, SocketStatus } from "./contracts";
-import type { DatasetMeta, Detector, ErrorHeader } from "./protocol";
+import type { DatasetMeta, Detector, ErrorHeader, KeptHeader } from "./protocol";
 
 // ------------------------------------------------------------------ fakes
 
@@ -39,6 +39,11 @@ class FakeWS {
     this.frame({ op: "dp", rid, y0, y1, x0, x1, n: 1, total: 16 * v, max: v, ms, enc: "dense", result: null },
                new Float32Array(16).fill(v));
   }
+  /** Preview of a scan of `shape`, every `step`-th row and column. */
+  preview(rid: number, shape = [2, 2], step = 1, values = [1, 1, 1, 1]) {
+    this.frame({ op: "virtual", rid, k: 1, done: shape[0], total: shape[0], final: true, preview: true, step, shape,
+                 ranges: [[0, 1]], names: ["v"], seconds: 0.01 }, new Float32Array(values));
+  }
   /** Virtual frame of k images of 2x2. */
   virtual(rid: number, final = false, k = 1, v = 1) {
     this.frame({ op: "virtual", rid, k, done: final ? 2 : 1, total: 2, final, shape: [2, 2],
@@ -50,7 +55,7 @@ class FakeWS {
 const META: DatasetMeta = {
   id: "ds 1", name: "test", shape: [10, 10], grid: [0, 10, 0, 10], sig: [4, 4], n_poses: 2, inpaint: true,
   calib: { centre: [2, 2], k_per_px: 1, k_unit: "mrad", ht_kv: null, mrad_per_px: 1, inv_nm_per_px: 0, scan_step: 1, scan_unit: "nm" },
-  layers: [], overlay_groups: [], detectors: [], plugins: [],
+  layers: [], overlay_groups: [], detectors: [], plugins: [], preview: true,
 };
 const RING: Detector = { kind: "ring", r0: 1, r1: 3 };
 const DISK: Detector = { kind: "disk", r1: 2 };
@@ -59,10 +64,10 @@ const q = (y: number, x: number, extra: Partial<DpQuery> = {}): DpQuery =>
   ({ rect: { y0: y, y1: y + 1, x0: x, x1: x + 1 }, poses: null, inpaint: true, ...extra });
 
 function recorder() {
-  const log = { status: [] as SocketStatus[], dp: [] as DpFrame[], virtual: [] as VirtualFrameExt[], error: [] as ErrorHeader[] };
+  const log = { status: [] as SocketStatus[], dp: [] as DpFrame[], virtual: [] as VirtualFrameExt[], kept: [] as KeptHeader[], error: [] as ErrorHeader[] };
   const h: SocketHandlers = {
     status: (s) => log.status.push(s), dp: (f) => log.dp.push(f),
-    virtual: (f) => log.virtual.push(f), error: (e) => log.error.push(e),
+    virtual: (f) => log.virtual.push(f), kept: (h) => log.kept.push(h), error: (e) => log.error.push(e),
   };
   return { log, h };
 }
@@ -489,7 +494,7 @@ describe("virtual images", () => {
   it("sends the job and delivers its progress and final frames (final frames with histograms)", async () => {
     const { s, log, ws } = live();
     const rid = s.requestVirtual([RING, DISK], true);
-    expect(ws.sent.at(-1)).toEqual({ op: "virtual", rid, dets: [RING, DISK], inpaint: true });
+    expect(ws.sent.at(-1)).toEqual({ op: "virtual", rid, dets: [RING, DISK], inpaint: true, keep: false });
     ws.virtual(rid, false, 2, 1);
     ws.virtual(rid, true, 2, 3);
     ws.virtual(rid, false, 2, 9);                          // after the final frame: dropped
@@ -531,6 +536,47 @@ describe("virtual images", () => {
     expect(log.virtual).toEqual([]);
   });
 
+  it("previews: one in flight, the newest waits; an exact job overrides them", async () => {
+    const { s, log, ws } = live();
+    const jobs = () => ws.sent.filter((m) => m.op === "virtual");
+    const a = s.requestPreview([RING], true);
+    s.requestPreview([RING], true);
+    const c = s.requestPreview([DISK], true);
+    expect(jobs()).toEqual([{ op: "virtual", rid: a, dets: [RING], inpaint: true, keep: false, preview: true }]);
+    ws.preview(a);
+    expect(jobs().map((m) => m.rid)).toEqual([a, c]);              // the one in between is skipped
+    await settle();
+    expect(log.virtual.map((f) => f.hdr.rid)).toEqual([a]);        // shown although a newer one is on its way
+    s.requestPreview([RING], true);
+    const e = s.requestVirtual([DISK], true);
+    expect(jobs().map((m) => m.rid)).toEqual([a, c, e]);
+    ws.preview(c);
+    ws.virtual(e, true);
+    await settle();
+    expect(log.virtual.map((f) => f.hdr.rid)).toEqual([a, e]);
+    expect(jobs().length).toBe(3);
+  });
+
+  it("a coarse image is enlarged to the scan grid", async () => {
+    const { s, log, ws } = live();
+    ws.preview(s.requestPreview([RING], true), [3, 5], 2, [1, 2, 3, 4, 5, 6]);
+    await settle();
+    expect(Array.from(log.virtual[0].images[0])).toEqual([1, 1, 2, 2, 3, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6]);
+    expect(log.virtual[0].hists).toBeUndefined();
+  });
+
+  it("keep and drop go to the server; kept is reported", () => {
+    const { s, log, ws } = live();
+    s.keep();
+    expect(ws.sent.at(-1)).toMatchObject({ op: "keep" });
+    ws.frame({ op: "kept", rid: ws.sent.at(-1).rid, layers: ["virtual_1_0"], names: ["v"] });
+    expect(log.kept.map((h) => h.layers)).toEqual([["virtual_1_0"]]);
+    s.drop("virtual_1_0");
+    expect(ws.sent.at(-1)).toMatchObject({ op: "drop", layer: "virtual_1_0" });
+    ws.frame({ op: "dropped", rid: ws.sent.at(-1).rid, layer: "virtual_1_0" });
+    expect(log.error).toEqual([]);
+  });
+
   it("checks the number of detectors", () => {
     const { s } = live();
     expect(() => s.requestVirtual([], true)).toThrow(RangeError);
@@ -542,7 +588,7 @@ describe("virtual images", () => {
     const { s, ws } = make();
     const rid = s.requestVirtual([RING], true);
     ws.accept();
-    expect(ws.sent).toEqual([{ op: "hello", protocol: 1, accept: ["u2"] }, { op: "virtual", rid, dets: [RING], inpaint: true }]);
+    expect(ws.sent).toEqual([{ op: "hello", protocol: 1, accept: ["u2"] }, { op: "virtual", rid, dets: [RING], inpaint: true, keep: false }]);
   });
 
   it("errors: the current job's error is reported and ends it; an older job's error is dropped", async () => {

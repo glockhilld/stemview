@@ -25,11 +25,22 @@ Every route answers 403 unless the `Host` header names this server (loopback nam
 | `GET /api/v1/info` | `{"name": "stemview", "version": "0.3.1", "protocol": 1, "readers": [...], "plugins": [...]}` (installed reader and plugin type names, sorted) |
 | `GET /api/v1/datasets/` | `[meta, ...]` (below) |
 | `GET /api/v1/datasets/{id}/layers/{layer}` | float32 little-endian image, headers `X-Shape: [ny, nx]`, `X-Range: [lo, hi]` (0.5 / 99.5 percentile of finite values) |
-| `GET /api/v1/datasets/{id}/detector` | float32 PACBED (`sy*sx`) followed by uint8 mask codes (`sy*sx`; 0 none, 1 inpainted, 2 beam stop) |
+| `GET /api/v1/datasets/{id}/detector` | float32 mean pattern (`sy*sx`; a sum) followed by uint8 mask codes (`sy*sx`; 0 none, 1 inpainted, 2 beam stop), headers `X-Frames`, `X-Fit`, `X-Detectors` (below). The first request may read data |
 | `GET /api/v1/datasets/{id}/overlay` | `[prim, ...]`: static overlay primitives of all plugins |
 | `WS  /api/v1/datasets/{id}/ws` | see below |
 
 A trailing slash is accepted on every v1 route.
+
+### Mean pattern and bright-field disk
+
+The body of `/detector` is the configured `correction.pacbed`, or else the sum of the scan (up to 1 GB of data), or of
+evenly spaced frames of a larger one. Its headers are JSON:
+
+* `X-Frames`: `[frames summed, frames in the scan]` (all poses), `null` for a configured pattern.
+* `X-Fit`: `{"ok": true, "centre": [cy, cx], "radius": R, "radius_area", "edge"}` in detector px, or `{"ok": false,
+  "reason": "...", ...}`. The centre is `calib.centre` where the config sets it. A fit never changes the calibration.
+* `X-Detectors`: presets `[{"name", "det"}]`: `BF`, `ABF`, `ADF`, `HAADF` (as far as they fit on the detector) when
+  there is a disk, and always `total`. They are not part of the dataset meta, which never reads data.
 
 ### Dataset meta
 
@@ -42,7 +53,8 @@ A trailing slash is accepted on every v1 route.
   "layers": [{"id": "exx", "name": "εxx", "group": "strain", "cmap": "RdBu_r", "symmetric": true, "unit": "%"}],
   "overlay_groups": [{"id": "fitted disks", "visible": true}, {"id": "bg annulus", "visible": false}],
   "detectors": [{"name": "strain spots", "det": {"kind": "spots", "points": [[y, x], ...], "r": 7}}],
-  "plugins": [{"id": "spot_strain", "type": "spot_strain"}]
+  "plugins": [{"id": "spot_strain", "type": "spot_strain"}],
+  "preview": true
 }
 ```
 
@@ -50,7 +62,8 @@ A trailing slash is accepted on every v1 route.
 * `overlay_groups`: every group a plugin may emit (static or per point), in plugin order, with its default
   visibility. The client makes one toggle per group; a primitive whose group is not listed is shown.
 * `detectors`: virtual-detector presets offered by plugins (the client shows one button each).
-* Session layers (virtual images computed by any client) are appended to `layers` with group `"virtual"`.
+* `preview`: the data can answer `virtual` requests with `preview` (sparse and mapped data; not chunked HDF5).
+* Session layers (virtual images kept by any client) are appended to `layers` with group `"virtual"`.
 
 ## Overlay primitives
 
@@ -113,8 +126,12 @@ Client messages are JSON text frames.
 | ← server | `hello` | `{"op": "hello", "protocol": 1, "version": "0.3.1", "accept": ["u2"]}` (the accepted types it may send); on a protocol mismatch the server sends `error` instead and closes with code 4001 |
 | client → | `dp` | `{"op": "dp", "rid", "y0", "y1", "x0", "x1", "poses": null \| [k, ...], "inpaint": bool}` (grid rectangle, end-exclusive; clipped to the grid) |
 | ← server | `dp` | header `{"op": "dp", "rid", "y0", "y1", "x0", "x1", "n", "total", "max", "ms", "enc", "nnz"?, "dtype", "result"}`; payload `enc = "sparse"`: `nnz` u32 flat indices then `nnz` values; `"dense"`: `sy*sx` values. Values are `dtype` `"f4"` (float32) or, for a client that accepted it, `"u2"` (uint16): only when every value is a whole number in 0–65535 (DPs without inpainting), so decoding is exact either way. A missing `dtype` means `f4` |
-| client → | `virtual` | `{"op": "virtual", "rid", "det": {...}}` or `"dets": [{...}, ...]` (1–8 detectors, one image each), `"inpaint": bool`. A new request cancels the running one. |
-| ← server | `virtual` | progress frames `{"op": "virtual", "rid", "k": K, "done", "total", "final": false, "shape": [ny, nx], "ranges": [[lo, hi], ...]}` + `K*ny*nx` f32 (rows below `done` are not computed yet); one final frame with `"final": true`, `"layers": [id, ...]`, `"names": [...]`, `"seconds"` and the finished images |
+| client → | `virtual` | `{"op": "virtual", "rid", "det": {...}}` or `"dets": [{...}, ...]` (1–8 detectors, one image each), `"inpaint": bool`, `"preview"?`, `"keep"?`. A new request cancels the running one. `"keep": false`: no session layer is made of the images (default: one each) |
+| ← server | `virtual` | progress frames `{"op": "virtual", "rid", "k": K, "done", "total", "final": false, "shape": [ny, nx], "ranges": [[lo, hi], ...]}` + `K*ny*nx` f32 (rows below `done` are not computed yet); one final frame with `"final": true`, `"layers": [id, ...]` (not with `keep: false`), `"names": [...]`, `"seconds"` and the finished images |
+| ← server | `virtual` (preview) | the only answer to a request with `"preview": true`: `"preview": true, "final": true, "step": s, "names"` and, per image, only every s-th row and column: `ceil(ny/s) * ceil(nx/s)` f32 (`shape` is still the grid). `s` adapts so that a preview takes about 50 ms. The values are exact, but the image is coarse: it is never cached, kept or listed. Send one at a time, the next when the answer is there |
+| client → | `keep` | `{"op": "keep", "rid"}`: make session layers of the last finished virtual images of this connection |
+| ← server | `kept` | `{"op": "kept", "rid", "layers": [id, ...], "names": [...]}` |
+| client → | `drop` | `{"op": "drop", "rid", "layer": id}`: remove a session layer; answered by `{"op": "dropped", "rid", "layer"}` |
 | client → | `cancel` | `{"op": "cancel"}` cancels the running virtual image |
 | ← server | `error` | `{"op": "error", "rid", "message"}` (`rid` null if the request could not be parsed) |
 

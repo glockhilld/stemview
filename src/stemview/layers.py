@@ -14,6 +14,7 @@ class Layer:
     cmap: str = "gray"
     symmetric: bool = False
     unit: str = ""
+    session: bool = False          # a virtual image somebody kept: may be dropped again
     _cache: np.ndarray | None = field(default=None, repr=False)
 
     def array(self):

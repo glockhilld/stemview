@@ -1,6 +1,7 @@
 <!-- Diffraction panel: source, inpaint, display popover (scale, cmap, min / max %); overlays (one toggle per
      overlay group, vector scale), mask, k axes, k unit; the DP with its overlay; the virtual detector toolbar
-     (off / ring / disk / rect / presets, parameters in the k unit, compute with progress); hover readout. -->
+     (off / ring / disk / rect / presets, parameters in the k unit, progress, keep): the map follows it while it is
+     dragged and the exact image is computed on release; hover readout. -->
 <script lang="ts">
   import { onMount } from "svelte";
   import type { OverlayFn } from "../lib/contracts";
@@ -99,13 +100,13 @@
     <Segmented label="virtual detector" value={v.tool.startsWith("preset:") ? "preset" : v.tool}
                onchange={(t) => v.setTool(t === "preset" ? "preset:0" : t)} options={[
       { value: "none", label: "off", title: "no virtual detector" },
-      { value: "ring", label: "ring", title: "ring around the DP centre; drag radially" },
+      { value: "ring", label: "ring", title: "ring around the DP centre; drag radially, the map follows" },
       { value: "disk", label: "disk", title: "drag from the centre outwards" },
       { value: "rect", label: "rect", title: "drag corners" },
       ...(v.presets.length ? [{ value: "preset", label: v.preset?.name ?? v.presets[0].name,
-                                title: "detector of the dataset's analysis" }] : [])]} />
+                                title: "ready-made detector: of the dataset's analysis, or from the bright-field disk" }] : [])]} />
     {#if v.presets.length > 1}
-      <Popover ariaLabel="detector presets" title="detectors of the dataset's analysis" heading="presets" class="ghost icon"
+      <Popover ariaLabel="detector presets" title="ready-made detectors: of the dataset's analysis, and from the bright-field disk" heading="presets" class="ghost icon"
                bind:open={presetsOpen}>
         {#each v.presets as p, i (i)}
           <button type="button" class:ghost={v.tool !== `preset:${i}`} title={v.presetText(i)}
@@ -114,14 +115,14 @@
       </Popover>
     {/if}
     <span class="grow muted" title={v.vdLine}>{v.vdText}</span>
-    {#if v.vdBadge}<span class="badge mono" class:bad={v.vdBadge === "failed"} title={v.vdLine}>{v.vdBadge}</span>{/if}
+    {#if v.vdBadge && v.vdBadge !== "done"}<span class="badge mono" class:bad={v.vdBadge === "failed"} title={v.vdLine}>{v.vdBadge}</span>{/if}
     {#if v.virt}
       <button type="button" class="ghost icon" aria-label="cancel the virtual image" title="cancel"
               onclick={() => v.cancelVirtual()}><Icon name="close" /></button>
     {/if}
-    <button type="button" class="primary" disabled={!v.det || v.status.state === "mismatch"}
-            title="compute the virtual image of this detector (a new image cancels the running one)"
-            onclick={() => v.compute()}>compute</button>
+    <button type="button" class="primary" disabled={v.live?.state !== "exact"}
+            title="keep this virtual image as a map of its own (otherwise the next detector replaces it)"
+            onclick={() => v.keep()}>keep</button>
   </Toolbar>
   <div class="readout" class:vd={!v.dpReadout}>{v.dpReadout || v.vdLine}</div>
 </Panel>

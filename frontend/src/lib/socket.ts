@@ -10,6 +10,8 @@
 //   the one in flight (or being decoded) joins it instead of asking again.
 // * prefetch: low priority, only while no user query is pending or in flight; results only go into the cache.
 // * Virtual images: requestVirtual -> rid; frames of older jobs are dropped; a lost connection fails the job.
+//   requestPreview (while a detector is dragged) never cancels a preview in flight: it waits, replaced by newer
+//   ones, so a continuous drag shows an image per round trip instead of none. requestVirtual overrides both.
 // * Errors: an error for the in-flight DP unblocks the queue; errors of superseded requests are dropped.
 // * Frames are decoded in the decode worker (lib/api.ts Decoder); the next DP request goes out while the
 //   previous answer is decoded.
@@ -52,9 +54,9 @@ interface Req {
   sent: number;           // performance.now() when sent
 }
 
-interface VirtualJob { rid: number; msg: string; sent: boolean }
+interface VirtualJob { rid: number; msg: string; sent: boolean; preview: boolean }
 
-const NOOP: SocketHandlers = { status() {}, dp() {}, virtual() {}, error() {} };
+const NOOP: SocketHandlers = { status() {}, dp() {}, virtual() {}, kept() {}, error() {} };
 
 export class DatasetSocket implements DatasetSocketApi {
   private handlers: SocketHandlers;
@@ -81,6 +83,7 @@ export class DatasetSocket implements DatasetSocketApi {
   private decoding = new Map<string, Req>();
   private prefetchList: DpQuery[] = [];
   private virt: VirtualJob | null = null;
+  private nextPreview: VirtualJob | null = null;    // waits for the preview in flight
   private virtGen = 0;                    // bumped by every new / cancelled / failed virtual job
 
   constructor(dataset: DatasetMeta, handlers: SocketHandlers, opts: SocketOptions = {}) {
@@ -206,22 +209,50 @@ export class DatasetSocket implements DatasetSocketApi {
   // ---------------------------------------------------------------- virtual images
 
   requestVirtual(dets: Detector[], inpaint: boolean): number {
+    const job = this.virtualJob(dets, inpaint, false);
+    this.virtGen++;
+    this.nextPreview = null;
+    if (this.closed) return job.rid;
+    this.virt = job;
+    this.sendVirtual();
+    return job.rid;
+  }
+
+  requestPreview(dets: Detector[], inpaint: boolean): number {
+    const job = this.virtualJob(dets, inpaint, true);
+    if (this.closed) return job.rid;
+    if (this.virt?.preview && this.virt.sent) {
+      this.nextPreview = job;
+      return job.rid;
+    }
+    this.virtGen++;                                       // replaces an exact image being computed
+    this.virt = job;
+    this.sendVirtual();
+    return job.rid;
+  }
+
+  private virtualJob(dets: Detector[], inpaint: boolean, preview: boolean): VirtualJob {
     if (!Array.isArray(dets) || dets.length < 1 || dets.length > MAX_DETECTORS) {
       throw new RangeError(`a virtual image needs 1 to ${MAX_DETECTORS} detectors, got ${dets?.length}`);
     }
     const rid = ++this.rid;
-    this.virtGen++;
-    if (this.closed) return rid;
-    this.virt = { rid, msg: JSON.stringify({ op: "virtual", rid, dets, inpaint }), sent: false };
-    this.sendVirtual();
-    return rid;
+    return { rid, preview, sent: false,
+             msg: JSON.stringify({ op: "virtual", rid, dets, inpaint, keep: false, ...(preview ? { preview } : {}) }) };
   }
 
   cancelVirtual(): void {
     const job = this.virt;
-    this.virt = null;
+    this.virt = this.nextPreview = null;
     this.virtGen++;
     if (job?.sent && this.open) this.ws!.send(JSON.stringify({ op: "cancel" }));
+  }
+
+  keep(): void {
+    if (this.open) this.ws!.send(JSON.stringify({ op: "keep", rid: ++this.rid }));
+  }
+
+  drop(layer: string): void {
+    if (this.open) this.ws!.send(JSON.stringify({ op: "drop", rid: ++this.rid, layer }));
   }
 
   private sendVirtual(): void {
@@ -232,7 +263,11 @@ export class DatasetSocket implements DatasetSocketApi {
 
   private onVirtual(hdr: VirtualHeader, buf: ArrayBuffer): void {
     if (!this.virt || hdr.rid !== this.virt.rid) return;  // an older job
-    if (hdr.final) this.virt = null;                      // the job is over
+    if (hdr.final) {                                      // the job is over: on with the newest preview
+      this.virt = this.nextPreview;
+      this.nextPreview = null;
+      this.sendVirtual();
+    }
     const gen = this.virtGen;
     this.decoder.decode(buf, this.sig).then(
       (d) => {
@@ -244,7 +279,7 @@ export class DatasetSocket implements DatasetSocketApi {
       (e) => {
         if (this.closed || gen !== this.virtGen) return;
         console.error("virtual frame could not be decoded:", e);
-        this.virt = null;
+        this.virt = this.nextPreview = null;
         this.virtGen++;
         this.handlers.error({ op: "error", rid: hdr.rid, message: `virtual frame could not be decoded: ${e instanceof Error ? e.message : e}` });
       });
@@ -286,7 +321,7 @@ export class DatasetSocket implements DatasetSocketApi {
     else if (lost && !this.pending && lost.seq > this.delivered) this.pending = lost;
     if (this.virt?.sent) {
       const rid = this.virt.rid;
-      this.virt = null;
+      this.virt = this.nextPreview = null;
       this.virtGen++;
       this.handlers.error({ op: "error", rid, message: "connection lost: the virtual image was cancelled" });
       if (this.closed) return;
@@ -317,6 +352,7 @@ export class DatasetSocket implements DatasetSocketApi {
       case "error": return this.onError(hdr);
       case "dp": return this.onDp(hdr, buf, received);
       case "virtual": return this.onVirtual(hdr, buf);
+      case "kept": return this.handlers.kept(hdr);
     }
   }
 
@@ -346,7 +382,7 @@ export class DatasetSocket implements DatasetSocketApi {
       this.inflight = null;
       route = rid == null || (req.seq > 0 && req.seq > this.delivered);   // prefetch failures stay silent
     } else if (this.virt && rid === this.virt.rid) {
-      this.virt = null;
+      this.virt = this.nextPreview = null;
       this.virtGen++;
       route = true;
     } else {
@@ -377,7 +413,7 @@ export class DatasetSocket implements DatasetSocketApi {
       } catch { /* already closing */ }
     }
     this.open = false;
-    this.pending = this.inflight = this.virt = null;
+    this.pending = this.inflight = this.virt = this.nextPreview = null;
     this.decoding.clear();
     this.prefetchList = [];
     this.current = { state: "closed", server: this.server };

@@ -1,7 +1,7 @@
 // App state (state.svelte.ts) against a fake socket and fake REST: selection rules of the M2 client, dataset
 // switches (no stale answers), URL hash, display defaults, DP contrast, virtual images, prefetch, shortcuts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DpFrame, DpQuery, LayerImage, SocketHandlers, ViewHash, ViewInfo } from "./lib/contracts";
+import type { DetectorInfo, DpFrame, DpQuery, LayerImage, SocketHandlers, ViewHash, ViewInfo } from "./lib/contracts";
 import type { DatasetMeta, Detector, DpHeader, Prim, Result } from "./lib/protocol";
 import { histogram, percentile } from "./lib/histogram";
 import { createShortcuts } from "./lib/ui/shortcuts";
@@ -16,6 +16,9 @@ class FakeSocket implements SocketLike {
   reqs: DpQuery[] = [];
   prefetches: DpQuery[][] = [];
   virtuals: { dets: Detector[]; inpaint: boolean; rid: number }[] = [];
+  previews: { det: Detector; rid: number }[] = [];
+  kept = 0;
+  dropped: string[] = [];
   cancelledDp = 0;
   cancelledVirtual = 0;
   closed = false;
@@ -25,7 +28,10 @@ class FakeSocket implements SocketLike {
   prefetch(qs: DpQuery[]) { this.prefetches.push(qs); }
   cancelDp() { this.cancelledDp++; }
   requestVirtual(dets: Detector[], inpaint: boolean) { const rid = ++this.rid; this.virtuals.push({ dets, inpaint, rid }); return rid; }
+  requestPreview(dets: Detector[]) { const rid = ++this.rid; this.previews.push({ det: dets[0], rid }); return rid; }
   cancelVirtual() { this.cancelledVirtual++; }
+  keep() { this.kept++; }
+  drop(layer: string) { this.dropped.push(layer); }
   close() { this.closed = true; }
   // ---- server side
   live() { this.h.status({ state: "live", server: { op: "hello", protocol: 1, version: "0.3.0" } }); }
@@ -36,14 +42,19 @@ class FakeSocket implements SocketLike {
     const f: DpFrame = { hdr, image, hist: histogram(image), cached: false, timing: { requested: now, received: now, decoded: now } };
     this.h.dp(f);
   }
-  virtual(rid: number, final: boolean, done = 1) {
-    const [ny, nx] = this.ds.shape;
+  /** A frame of the virtual job `rid`: every pixel = rid (progress: only the first `done` rows, the rest 0). */
+  virtual(rid: number, kind: "preview" | "progress" | "final", done = 1) {
+    const [ny, nx] = this.ds.shape, final = kind !== "progress", rows = final ? ny : done;
+    const image = new Float32Array(ny * nx);
+    image.fill(rid, 0, rows * nx);
     this.h.virtual({
-      hdr: { op: "virtual", rid, k: 1, done: final ? ny : done, total: ny, final, shape: [ny, nx], ranges: [[0, 5]],
-             ...(final ? { layers: [`virtual_9_${rid}`], names: [`virtual: ring ${rid}`], seconds: 1.5 } : {}) },
-      images: [new Float32Array(ny * nx).fill(rid)],
+      hdr: { op: "virtual", rid, k: 1, done: rows, total: ny, final, shape: [ny, nx], ranges: [[0, 5]],
+             ...(final ? { names: [`virtual: det ${rid}`], seconds: 1.5 } : {}), ...(kind === "preview" ? { preview: true, step: 2 } : {}) },
+      images: [image],
     });
   }
+  /** The server's answer to keep(). */
+  answerKeep(id: string, name: string) { this.h.kept({ op: "kept", rid: 99, layers: [id], names: [name] }); }
 }
 
 const CALIB = { centre: [3, 4] as [number, number], k_per_px: 0.5, k_unit: "mrad" as const, ht_kv: 20, mrad_per_px: 0.5,
@@ -56,13 +67,15 @@ const A: DatasetMeta = {
   ],
   overlay_groups: [{ id: "fit", visible: true }, { id: "labels", visible: false }],
   detectors: [{ name: "spots", det: { kind: "spots", points: [[1, 1], [5, 5]], r: 2 } }],
-  plugins: [{ id: "spot_strain", type: "spot_strain" }],
+  plugins: [{ id: "spot_strain", type: "spot_strain" }], preview: true,
 };
 const B: DatasetMeta = {                                   // no layers, no plugins, uncalibrated
   id: "b", name: "B", shape: [6, 6], grid: [0, 6, 0, 6], sig: [4, 4], n_poses: 1, inpaint: false,
   calib: { centre: [1.5, 1.5], k_per_px: 0, k_unit: "mrad", ht_kv: null, mrad_per_px: 0, inv_nm_per_px: 0, scan_step: 0, scan_unit: "nm" },
-  layers: [], overlay_groups: [], detectors: [], plugins: [],
+  layers: [], overlay_groups: [], detectors: [], plugins: [], preview: false,
 };
+const BF = { name: "BF", det: { kind: "disk" as const, cy: 1.5, cx: 1.5, r1: 1 } };
+let auto: Pick<DetectorInfo, "frames" | "fit" | "detectors">;            // what /detector says besides the pattern
 
 function layerImage(ds: DatasetMeta, v: number, range: [number, number]): LayerImage {
   const [h, w] = ds.shape, data = new Float32Array(h * w).fill(v);
@@ -93,7 +106,7 @@ function deps(datasets = [A, B]): Deps {
     },
     fetchDetector: async (ds, sig) => {
       const n = sig[0] * sig[1], pacbed = new Float32Array(n).fill(100);
-      return { pacbed, mask: new Uint8Array(n), hist: histogram(pacbed) };
+      return { pacbed, mask: new Uint8Array(n), hist: histogram(pacbed), ...auto };
     },
     fetchOverlay: async (ds) => {
       if (overlayFails) throw new Error("GET /overlay: 500");
@@ -124,6 +137,7 @@ beforeEach(() => {
   layerCalls = [];
   holdLayer = new Map();
   overlayFails = false;
+  auto = { frames: null, fit: { ok: false, reason: "none" }, detectors: [] };
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -447,8 +461,7 @@ describe("dataset switch", () => {
     await Promise.all([booting, opening]);
     await settle();
     expect(v.ds?.id).toBe("b");
-    expect(v.layerId).toBeNull();
-    expect(v.mapImage).toBeNull();
+    expect([v.layerId, v.mapLayer, v.mapImage?.width]).toEqual([null, null, 6]);      // the empty map of B's scan
     expect(v.layerList).toEqual([]);
     sa.answer(3, null, { rect: rect(1, 1), poses: null, inpaint: true });   // the old socket's handlers are dead
     expect(v.dp?.hdr ?? null).toBeNull();
@@ -492,64 +505,145 @@ describe("virtual detector", () => {
     expect(v.det).toEqual({ kind: "disk", cy: 2, cx: 2, r1: 3 });
     v.setTool("preset:0");
     expect(v.det).toEqual(A.detectors[0].det);
-    expect(v.vdLine).toBe("virtual detector spots: 2 disks, r 1.00 mrad");
+    expect(v.vdLine).toMatch(/^virtual detector spots: 2 disks, r 1.00 mrad/);
   });
 
-  it("progress shows the live image, the final image becomes a selected layer (not in the hash)", async () => {
+  it("complete detectors are computed at once; a drag sends previews and, on release, one exact job", async () => {
+    const s = await boot();
+    v.setTool("disk");
+    expect(s.virtuals).toEqual([]);                               // nothing drawn yet
+    v.vdDown(P(2.5, 2.5));
+    v.vdMove(P(2.5, 3.5));
+    v.vdMove(P(2.5, 4.5));
+    expect(s.previews.map((p) => (p.det as { r1: number }).r1)).toEqual([1, 2]);
+    expect(s.virtuals).toEqual([]);
+    v.vdUp(P(2.5, 5.5));
+    expect(s.virtuals.map((x) => (x.dets[0] as { r1: number }).r1)).toEqual([3]);
+    v.vdDown(P(2.5, 2.5));
+    v.vdUp(null);                                                  // a click changes nothing
+    expect(s.virtuals.length).toBe(1);
+    v.setTool("ring");
+    expect(s.virtuals.length).toBe(2);
+    expect(s.virtuals[1].inpaint).toBe(true);
+    v.setInpaint(false);
+    expect(s.virtuals.length).toBe(2);                            // nothing shown yet that would be out of date
+    s.virtual(s.virtuals[1].rid, "final");
+    v.setInpaint(true);
+    expect(s.virtuals.at(-1)).toMatchObject({ inpaint: true, rid: s.virtuals[1].rid + 1 });
+  });
+
+  it("previews are shown as they come, also late ones; the exact image fills in over the last preview", async () => {
+    const s = await boot();
+    v.setTool("rect");
+    v.vdDown(P(1.5, 1.5));
+    v.vdMove(P(3.5, 3.5));
+    v.vdMove(P(4.5, 4.5));
+    const [a, b] = s.previews.map((p) => p.rid);
+    s.virtual(a, "preview");                                       // the pointer is already further
+    expect([v.layerId, v.live?.state, v.mapImage?.data[0], v.vdBadge]).toEqual([VIRTUAL_LIVE, "preview", a, "live"]);
+    s.virtual(b, "preview");
+    expect(v.mapImage?.data[0]).toBe(b);
+    v.keep();
+    expect(s.kept).toBe(0);                                        // a preview cannot be kept
+    v.vdUp(P(4.5, 4.5));
+    const rid = s.virtuals[0].rid;
+    s.virtual(s.previews.at(-1)!.rid, "preview");                  // too late: the exact job has started
+    expect(v.mapImage?.data[0]).toBe(b);
+    s.virtual(rid, "progress", 5);
+    expect([v.mapImage?.data[0], v.mapImage?.data[5 * 30], v.live?.state]).toEqual([rid, b, "partial"]);
+    s.virtual(rid, "final");
+    expect([v.mapImage?.data[5 * 30], v.live?.state, v.live?.name]).toEqual([rid, "exact", `virtual: det ${rid}`]);
+    v.setTool("ring");
+    s.virtual(s.virtuals[1].rid, "progress", 5);
+    expect(v.mapImage?.data[5 * 30]).toBe(0);                      // another detector: its rows are not mixed in
+  });
+
+  it("without previews (chunked data) a drag computes on release only", async () => {
+    const s = await boot({ ds: "b" });
+    v.setTool("rect");
+    v.vdDown(P(0.2, 0.2));
+    v.vdMove(P(2.7, 3.1));
+    expect(s.previews).toEqual([]);
+    v.vdUp(P(2.7, 3.1));
+    expect(s.virtuals.length).toBe(1);
+  });
+
+  it("progress shows the live image; it is no layer until kept, and a kept one can be removed", async () => {
     const s = await boot();
     v.setTool("ring");
-    v.compute();
     const rid = s.virtuals[0].rid;
-    expect(s.virtuals[0].inpaint).toBe(true);
-    s.virtual(rid, false, 5);
-    expect(v.layerId).toBe(VIRTUAL_LIVE);
-    expect(v.vdProgress).toBe(25);
-    expect(v.vdBadge).toBe("25 %");
-    expect(v.mapImage?.data[0]).toBe(rid);
-    s.virtual(rid, true);
-    await settle();
+    s.virtual(rid, "progress", 5);
+    expect([v.layerId, v.vdProgress, v.vdBadge, v.mapImage?.data[0]]).toEqual([VIRTUAL_LIVE, 25, "25 %", rid]);
+    s.virtual(rid, "final");
     expect(v.virt).toBeNull();
-    expect(v.vdProg).toBe("done in 1.5 s");
-    expect(v.vdBadge).toBe("done");
-    expect(v.layerId).toBe(`virtual_9_${rid}`);
-    expect(v.layerList.at(-1)).toMatchObject({ id: `virtual_9_${rid}`, group: "virtual", name: `virtual: ring ${rid}` });
-    expect(v.disp[`virtual_9_${rid}`]).toEqual({ cmap: "gray", vmin: 0, vmax: 5 });
+    expect([v.vdProg, v.vdBadge, v.layerId]).toEqual(["done in 1.5 s", "done", VIRTUAL_LIVE]);
+    expect(v.disp[VIRTUAL_LIVE]).toEqual({ cmap: "gray", vmin: 0, vmax: 5 });
+    expect(v.layerList.map((l) => l.id)).toEqual(["exx", "total"]);
+    v.setLayerDisp({ cmap: "magma" });
+    v.keep();
+    expect(s.kept).toBe(1);
+    s.answerKeep("virtual_9_0", "virtual: ring");
+    await settle();
+    expect([v.layerId, v.live]).toEqual(["virtual_9_0", null]);
+    expect(v.layerList.at(-1)).toMatchObject({ id: "virtual_9_0", group: "virtual", name: "virtual: ring" });
+    expect(v.disp["virtual_9_0"].cmap).toBe("magma");
     expect(hash.layer).toBeUndefined();
-    expect(layerCalls).toEqual(["a/exx"]);                        // the final image is not fetched again
+    expect(layerCalls).toEqual(["a/exx"]);                        // the kept image is not fetched again
+    v.dropLayer("exx");                                            // the dataset's own maps stay
+    expect(s.dropped).toEqual([]);
+    v.dropLayer("virtual_9_0");
+    await settle();
+    expect(s.dropped).toEqual(["virtual_9_0"]);
+    expect([v.layerId, v.layerList.map((l) => l.id)]).toEqual(["exx", ["exx", "total"]]);
   });
 
-  it("virtual layers stay listed after switching datasets and back (as in M2)", async () => {
+  it("the detector moved on before keep was answered: the kept image is the one that was shown", async () => {
     const s = await boot();
     v.setTool("ring");
-    v.compute();
     const rid = s.virtuals[0].rid;
-    s.virtual(rid, true);
-    await settle();
+    s.virtual(rid, "final");
+    v.keep();
+    v.setTool("preset:0");
+    s.virtual(s.virtuals[1].rid, "final");
+    s.answerKeep("virtual_9_0", "virtual: ring");
+    expect(v.mapImage?.data[0]).toBe(s.virtuals[1].rid);
+    await v.selectLayer("virtual_9_0");
+    expect(v.mapImage?.data[0]).toBe(rid);
+  });
+
+  it("kept virtual images stay listed after switching datasets and back", async () => {
+    const s = await boot();
+    v.setTool("ring");
+    s.virtual(s.virtuals[0].rid, "final");
+    v.keep();
+    s.answerKeep("virtual_9_0", "virtual: ring");
     await v.openDataset("b");
     await v.openDataset("a");
     await settle();
-    expect(v.layerList.map((l) => l.id)).toEqual(["exx", "total", `virtual_9_${rid}`]);
+    expect(v.layerList.map((l) => l.id)).toEqual(["exx", "total", "virtual_9_0"]);
+    expect(v.live).toBeNull();
   });
 
   it("picking the live entry before the first frame fetches nothing; the first frame is shown", async () => {
     const s = await boot();
     v.setTool("ring");
-    v.compute();
     const rid = s.virtuals[0].rid;
     await v.selectLayer("total");
     await v.selectLayer(VIRTUAL_LIVE);
     expect(layerCalls).toEqual(["a/exx", "a/total"]);
     expect(v.error).toBeFalsy();
-    s.virtual(rid, false, 5);
+    s.virtual(rid, "progress", 5);
     expect(v.mapLayer).toBe(VIRTUAL_LIVE);
     expect(v.mapImage?.data[0]).toBe(rid);
+    await v.selectLayer("total");
+    s.virtual(rid, "final");
+    expect(v.layerId).toBe("total");                               // left meanwhile: not pulled back
   });
 
   it("an error ends the job and returns to the previous layer; cancel too", async () => {
     const s = await boot();
     v.setTool("ring");
-    v.compute();
-    s.virtual(s.virtuals[0].rid, false);
+    s.virtual(s.virtuals[0].rid, "progress");
     s.h.error({ op: "error", rid: s.virtuals[0].rid, message: "MemoryError" });
     await settle();
     expect(v.vdProg).toBe("failed: MemoryError");
@@ -565,7 +659,7 @@ describe("virtual detector", () => {
     s.live();
     expect(v.pill.state).toBe("live");
     v.compute();
-    s.virtual(s.virtuals[1].rid, false);
+    s.virtual(s.virtuals[1].rid, "progress");
     v.cancelVirtual();
     await settle();
     expect(s.cancelledVirtual).toBe(1);
@@ -573,23 +667,35 @@ describe("virtual detector", () => {
     expect(v.layerId).toBe("exx");
   });
 
-  it("a dataset without layers: the first virtual image becomes its first map", async () => {
+  it("a dataset without maps can be hovered at once and gets the first automatic detector's image", async () => {
+    auto = { frames: [10, 36], fit: { ok: true, centre: [1.5, 1.5], radius: 1 }, detectors: [BF] };
     const s = await boot({ ds: "b" });
-    expect(v.layerId).toBeNull();
+    expect([v.layerId, v.mapLayer]).toEqual([null, null]);
+    expect([v.mapImage?.width, v.mapImage?.height]).toEqual([6, 6]);
     expect(hash).toEqual({ ds: "b", k: "px" });
-    v.rsHover(P(1.5, 1.5));                                        // nothing to hover yet
-    expect(s.reqs).toEqual([]);
-    v.setTool("rect");
-    v.vdDown(P(0.2, 0.2));
-    v.vdMove(P(2.7, 3.1));
-    expect(v.det).toEqual({ kind: "rect", y0: 0, y1: 3, x0: 0, x1: 3 });
-    expect(v.vdText).toBe("rect kx -2.0…1.0, ky -2.0…1.0 px");
+    expect(v.position.where).toBe("mean DP (10 of 36 frames)");
+    expect(v.position.detail).toBe("bright-field disk: r 1.0 px at (1.5, 1.5)");
+    v.rsHover(P(1.5, 1.5));
+    expect(s.reqs.at(-1)).toEqual({ rect: rect(1, 1), poses: null, inpaint: true });
+    expect(v.rsReadout).toBe("(y 1, x 1)  pose0 scan (1, 1)");      // no value: there is no map yet
+    expect(v.presets).toEqual([BF]);
+    expect([v.tool, v.det]).toEqual(["preset:0", BF.det]);
+    s.virtual(s.virtuals[0].rid, "progress", 2);
+    v.cancelVirtual();
+    expect([v.layerId, v.mapImage?.data[0]]).toEqual([null, 0]);   // back to the empty map, still there to hover
     v.compute();
-    s.virtual(1, true);
-    await settle();
-    expect(v.layerId).toBe("virtual_9_1");
-    v.rsHover(P(2.5, 2.5));
-    expect(s.reqs.at(-1)).toEqual({ rect: rect(2, 2), poses: null, inpaint: true });
+    s.virtual(s.virtuals[1].rid, "final");
+    expect(v.layerId).toBe(VIRTUAL_LIVE);
+  });
+
+  it("automatic detectors come after the plugins' and are not computed when there are maps", async () => {
+    auto = { frames: null, fit: { ok: false, reason: "no disk found" }, detectors: [BF] };
+    const s = await boot();
+    expect(v.presets.map((p) => p.name)).toEqual(["spots", "BF"]);
+    expect([v.tool, s.virtuals.length]).toEqual(["none", 0]);
+    expect(v.position.detail).toBe("no bright-field disk: no disk found");
+    v.setTool("preset:1");
+    expect(v.det).toEqual(BF.det);
   });
 });
 

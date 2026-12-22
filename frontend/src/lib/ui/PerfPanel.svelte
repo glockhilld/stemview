@@ -8,6 +8,7 @@
     { id: "dp.server", label: "DP server", target: null },
     { id: "dp.network", label: "DP network", target: null },
     { id: "display.update", label: "contrast / colormap", target: 4 },
+    { id: "virtual.live", label: "detector drag → map", target: 100 },
     { id: "layer.switch", label: "layer switch (cached)", target: 30 },
     { id: "frame", label: "frame (zoom / pan)", target: 1000 / 60 },
   ];

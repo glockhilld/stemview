@@ -9,6 +9,7 @@
   import ImageView from "../lib/gl/ImageView.svelte";
   import { drawRoiDrag, drawSelection } from "../lib/overlay/draw";
   import { fmt } from "../lib/units";
+  import Icon from "../lib/ui/Icon.svelte";
   import NumberField from "../lib/ui/NumberField.svelte";
   import Panel from "../lib/ui/Panel.svelte";
   import Popover from "../lib/ui/Popover.svelte";
@@ -39,7 +40,8 @@
       return g;
     };
     for (const l of v.layerList) group(l.group).options.push({ value: l.id, label: l.name, title: l.id });
-    if (v.virt) group("virtual").options.push({ value: VIRTUAL_LIVE, label: `computing… ${v.vdProgress ?? 0} %` });
+    if (v.virt || v.live) group("virtual").options.push({ value: VIRTUAL_LIVE, title: "the current virtual detector (keep it to make it a map of its own)",
+      label: v.vdProgress != null ? `computing… ${v.vdProgress} %` : `${v.live?.name ?? "virtual image"} *` });
     return out;
   });
   const noLayers = $derived(!layerGroups.length);
@@ -67,6 +69,10 @@
     {:else}
       <Select label="map" value={v.layerId ?? ""} groups={layerGroups} maxWidth="190px"
               onchange={(id) => { void v.selectLayer(id); }} />
+      {#if v.layerMeta?.group === "virtual"}
+        <button type="button" class="ghost icon" aria-label="remove this virtual image" title="remove this virtual image"
+                onclick={() => v.dropLayer(v.layerMeta!.id)}><Icon name="close" /></button>
+      {/if}
     {/if}
     <Popover title="colormap and display range" heading="map display" class="shrink">
       {#snippet trigger()}<span class="ell">{d ? `${d.cmap} · ${fmt(d.vmin)}…${fmt(d.vmax)}` : "display"}</span>{/snippet}
@@ -113,11 +119,14 @@
     <ProgressBar value={busy ?? 0} active={busy != null}
                  label={v.vdProgress != null ? "virtual image" : "loading the map"} />
     {#if noLayers && v.ds}
-      <div class="empty muted">no maps yet: draw a virtual detector on the DP and compute an image</div>
+      <div class="empty muted">no maps yet: hover here for diffraction patterns, or draw a virtual detector on the DP</div>
+    {/if}
+    {#if v.mapLayer === VIRTUAL_LIVE && v.live?.state === "preview"}
+      <span class="tag" title="computed on a coarse grid while the detector moves; the exact image follows on release">preview</span>
     {/if}
   </div>
   <div class="cbar-row">
-    {#if v.mapImage}<Colorbar display={v.mapDisplay} unit={v.mapUnit} />{/if}
+    {#if v.mapLayer}<Colorbar display={v.mapDisplay} unit={v.mapUnit} />{/if}
   </div>
   <div class="readout">{v.rsReadout}</div>
 </Panel>
@@ -130,6 +139,10 @@
   .row { display: flex; align-items: center; gap: 6px; }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .cbar-row { min-height: 14px; }
+  .tag {
+    position: absolute; left: 8px; top: 8px; padding: 1px 6px; border-radius: var(--radius-sm); pointer-events: none;
+    font-size: var(--text-xs); color: #fff; background: rgba(0, 0, 0, .6);
+  }
   .empty {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px;
     text-align: center; pointer-events: none; font-size: var(--text-sm);

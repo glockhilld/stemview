@@ -228,9 +228,10 @@ def test_detector_endpoint(run_server, synth, make_ds, name):
     pac = np.frombuffer(r.body[:4 * NPIX], "<f4").reshape(SIG, SIG)
     codes = np.frombuffer(r.body[4 * NPIX:], np.uint8).reshape(SIG, SIG)
     if name == "bare":
-        assert not pac.any()
+        assert np.array_equal(pac, ds.dp(0, 6, 0, 9)[0]) and pac.any()        # no pacbed configured: the summed scan
+        assert json.loads(r.headers["X-Frames"]) == [54, 54]
     else:
-        assert np.array_equal(pac, ds.pacbed)
+        assert np.array_equal(pac, ds.pacbed) and r.headers["X-Frames"] == "null"
     ref = np.zeros((SIG, SIG), np.uint8)
     ref[synth.mask] = 1
     ref[synth.stop] = 2                                                # beam stop wins over mask

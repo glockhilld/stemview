@@ -185,7 +185,7 @@ class Dataset:
                     layers=[layer.info(k) for k, layer in self.layers.items()],
                     overlay_groups=self.overlay_groups(),
                     detectors=[d for p in self.plugins for d in self._call(p, "detectors", p.detectors, lambda e: [])],
-                    plugins=[dict(id=p.ctx.id, type=p.type) for p in self.plugins])
+                    plugins=[dict(id=p.ctx.id, type=p.type) for p in self.plugins], preview=self.stack.can_step)
 
     def _call(self, p, what, fn, fallback, *args):
         """fn(*args) of plugin p; on an exception log it (with traceback the first time per plugin and method)
