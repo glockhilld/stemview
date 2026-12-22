@@ -1,10 +1,10 @@
 // View transform of an image view: screen = scale * image + offset, in CSS pixels relative to the view's
-// top-left corner. Image pixel (i, j) covers [j, j + 1] x [i, i + 1] (x = column, y = row), as in the M2 client.
+// top-left corner. Image pixel (i, j) covers [j, j + 1] x [i, i + 1] (x = column, y = row).
 import type { PointerPos, ViewInfo } from "../contracts";
 
 export interface Transform { scale: number; ox: number; oy: number }
 
-/** A left-button press that moves further than this (CSS px) is a drag, not a click (M2: 3 px). */
+/** A left-button press that moves further than this (CSS px) is a drag, not a click. */
 export const DRAG_THRESHOLD = 3;
 /** Zoom limits (CSS px per image pixel). */
 export const MIN_SCALE = 1 / 1024;
@@ -12,7 +12,7 @@ export const MAX_SCALE = 4096;
 
 export const IDENTITY: Transform = Object.freeze({ scale: 1, ox: 0, oy: 0 });
 
-/** Whole image visible and centred (M2 `fit`). Views or images of zero size give the identity. */
+/** Whole image visible and centred. Views or images of zero size give the identity. */
 export function fitTransform(viewW: number, viewH: number, imgW: number, imgH: number): Transform {
   if (!(viewW > 0 && viewH > 0 && imgW > 0 && imgH > 0)) return { ...IDENTITY };
   const scale = Math.min(viewW / imgW, viewH / imgH);
@@ -27,7 +27,7 @@ export function zoomAt(t: Transform, sx: number, sy: number, factor: number): Tr
   return { scale, ox: sx - (sx - t.ox) * f, oy: sy - (sy - t.oy) * f };
 }
 
-/** Zoom factor of a wheel event (M2: exp(-deltaY * 0.0015) for pixel deltas); line and page deltas
+/** Zoom factor of a wheel event (exp(-deltaY * 0.0015) for pixel deltas); line and page deltas
  *  (Firefox) are converted to pixels first. */
 export function wheelFactor(deltaY: number, deltaMode = 0, pageHeight = 800): number {
   const px = deltaMode === 1 ? deltaY * 16 : deltaMode === 2 ? deltaY * pageHeight : deltaY;

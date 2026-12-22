@@ -23,7 +23,7 @@
   --ring: rgba(161, 161, 170, .75);
   --hl: rgba(96, 165, 250, .16);       /* hovered key row */
   --ok: #4ade80;  --ok-bg: rgba(74, 222, 128, .12);
-  --warn: #f2b84b; --warn-bg: rgba(242, 184, 75, .12);   /* warn cells (M2 .hi) */
+  --warn: #f2b84b; --warn-bg: rgba(242, 184, 75, .12);   /* warn cells */
   --bad: #f87171; --bad-bg: rgba(248, 113, 113, .12);
   --image-bg: #111113;         /* behind images */
   --shadow: 0 1px 2px rgba(0, 0, 0, .5);
@@ -136,10 +136,10 @@ kbd {
 /* ------------------------------------------------------------------ utilities */
 .muted { color: var(--fg-muted); }
 .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-.hi { color: var(--warn); }                       /* warn values (M2 .hi) */
+.hi { color: var(--warn); }                       /* warn values */
 .hidden { display: none !important; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-/* one-line monospace readout under a view (M2 .readout); spaces kept */
+/* one-line monospace readout under a view; spaces kept */
 .readout {
   font: var(--text-sm)/18px var(--font-mono); color: var(--fg-muted); min-height: 18px; padding: 0 2px;
   white-space: pre; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;

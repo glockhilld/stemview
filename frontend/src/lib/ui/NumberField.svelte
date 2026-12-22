@@ -1,4 +1,4 @@
-<!-- Labelled number input committing on change (Enter / blur / spinner), as the M2 inputs. Invalid or empty input
+<!-- Labelled number input committing on change (Enter / blur / spinner). Invalid or empty input
      reverts to `value`. `value` bindable. -->
 <script lang="ts">
   interface Props {

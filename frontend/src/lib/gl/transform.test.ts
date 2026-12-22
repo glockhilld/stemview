@@ -49,7 +49,7 @@ describe("zoom and pan", () => {
     }
   });
 
-  it("wheel factor is the M2 one and normalises line / page deltas", () => {
+  it("wheel factor: exp(-0.0015 px), normalises line / page deltas", () => {
     expect(wheelFactor(100)).toBeCloseTo(Math.exp(-0.15), 15);
     expect(wheelFactor(-100)).toBeCloseTo(1 / wheelFactor(100), 12);
     expect(wheelFactor(3, 1)).toBeCloseTo(Math.exp(-48 * 0.0015), 15);
@@ -110,5 +110,5 @@ describe("coordinates", () => {
     expect([a * x + c * y + e, b * x + d * y + f]).toEqual([2 * (3 * 4 + 10), 2 * (3 * 5 + 20)]);
   });
 
-  it("drag threshold is the M2 one", () => expect(DRAG_THRESHOLD).toBe(3));
+  it("drag threshold", () => expect(DRAG_THRESHOLD).toBe(3));
 });

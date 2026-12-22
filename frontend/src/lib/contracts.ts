@@ -1,12 +1,12 @@
-// Interfaces between the M3 workstreams (docs/frontend.md). Each module named here implements its part with
-// exactly these exported names and signatures; App / panels (integration) only use what is declared here.
+// Interfaces between the client's modules (docs/frontend.md). Each module named here has exactly these exported
+// names and signatures; App and the panels only use what is declared here.
 
 import type {
   DatasetMeta, Detector, DpHeader, ErrorHeader, HelloHeader, Key, KUnit, LayerInfo, Prim, Rect, ServerInfo,
   Calib, DetectorPreset, DiskFit, KeptHeader, VirtualHeader,
 } from "./protocol";
 
-// =================================================================== data layer (lib/*.ts, "data" agent)
+// =================================================================== data layer (lib/*.ts)
 
 /** Histogram of a float image. Counts data (no negative values) uses log-spaced bins over the finite
  *  non-zero values; data with negative values uses linear bins over [min, max]. */
@@ -104,7 +104,7 @@ export interface HashModule {
   writeHash(v: ViewHash): void;                  // history.replaceState, no navigation, omits undefined
 }
 
-/** lib/units.ts — k units and number formatting (port of the M2 client's kUnit / conv / fmt). */
+/** lib/units.ts — k units and number formatting. */
 export interface UnitsModule {
   availableUnits(c: Calib): KUnit[];             // px always; mrad / 1/nm when their factor > 0
   defaultUnit(c: Calib, pref?: string | null): KUnit;   // pref if available, else mrad if available, else px
@@ -132,7 +132,7 @@ export interface PerfModule {
   enabled: boolean;                              // debug panel open; recording is cheap either way
 }
 
-// =================================================================== image views (lib/gl/*, "gl" agent)
+// =================================================================== image views (lib/gl/*)
 
 export interface ImageData2D { data: Float32Array; width: number; height: number }
 export type Scale = "linear" | "log" | "sqrt";
@@ -170,9 +170,9 @@ export interface ColormapsModule {
   lut(name: string): Uint8Array;                 // 256 * 3 RGB
 }
 
-// =================================================================== UI and overlays (lib/ui, lib/overlay, "ui" agent)
+// =================================================================== UI and overlays (lib/ui, lib/overlay)
 
-/** lib/overlay/draw.ts — ports of the M2 client's drawing code; colours from OVERLAY_STYLE (theme-independent:
+/** lib/overlay/draw.ts — overlay drawing; colours from OVERLAY_STYLE (theme-independent:
  *  overlays sit on dark images). */
 export interface DrawModule {
   OVERLAY_STYLE: Record<string, string>;

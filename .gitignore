@@ -20,3 +20,6 @@ htmlcov/
 # frontend
 frontend/node_modules/
 src/stemview/web/
+
+# local notes (kept out of git and of the sdist)
+/.dev/

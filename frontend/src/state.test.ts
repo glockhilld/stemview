@@ -1,4 +1,4 @@
-// App state (state.svelte.ts) against a fake socket and fake REST: selection rules of the M2 client, dataset
+// App state (state.svelte.ts) against a fake socket and fake REST: selection rules, dataset
 // switches (no stale answers), URL hash, display defaults, DP contrast, virtual images, prefetch, shortcuts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DetectorInfo, DpFrame, DpQuery, LayerImage, SocketHandlers, ViewHash, ViewInfo } from "./lib/contracts";
