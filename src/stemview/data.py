@@ -70,7 +70,7 @@ class Dataset:
             np.asarray(load_array(c.centre, where("calib.centre")), float).ravel()
         if len(centre) != 2:
             raise ConfigError(f"{where('calib.centre')}: expected (cy, cx), got {len(centre)} values")
-        self.calib = Calibration(tuple(centre), c.k_per_px, c.k_unit, c.ht_kv, c.scan_step, c.scan_unit)
+        self.calib, self.calib_source = self._calibration(c, tuple(centre), getattr(readers[0], "metadata", {}))
         self.pacbed = self._pacbed(cfg)                                 # inpainted, frame-0 PACBED (or None)
         self.plugins: list = self._plugins(cfg)                         # Plugin instances, config order
         self._plugin_errors: set = set()                                # (plugin id, method) already logged
@@ -91,6 +91,20 @@ class Dataset:
             self.layers[lc.id] = Layer(lc.name, lc.group, (lambda a=arr: a), lc.cmap, lc.symmetric, lc.unit)
         self._overview, self._overview_lock = None, threading.Lock()
         self.fingerprint = data_fingerprint(cfg.source.reader, cfg.source.poses, cfg.source.options, readers)
+
+    @staticmethod
+    def _calibration(c, centre, metadata) -> tuple[Calibration, dict]:
+        """The config's calibration; what it leaves out comes from the data file. Second value: where each part is
+        from ("config", "file" or None = unknown)."""
+        v = {k: getattr(c, k) for k in ("k_per_px", "k_unit", "ht_kv", "scan_step", "scan_unit")}
+        file, src = metadata.get("calib") or {}, {}
+        for key, unit in (("k_per_px", "k_unit"), ("ht_kv", None), ("scan_step", "scan_unit")):
+            src[key] = "config" if key in c.model_fields_set else "file" if key in file else None
+            if src[key] == "file":
+                v[key] = file[key]
+                if unit:
+                    v[unit] = file[unit]
+        return Calibration(centre, **v), src
 
     def _plugins(self, cfg) -> list:
         out = []
@@ -181,11 +195,12 @@ class Dataset:
                     sig=list(self.sig_shape), n_poses=self.n_poses, inpaint=self.correction.has_inpaint,
                     calib=dict(centre=list(c.centre), k_per_px=c.k_per_px, k_unit=c.k_unit, ht_kv=c.ht_kv,
                                mrad_per_px=c.mrad_per_px, inv_nm_per_px=c.inv_nm_per_px, scan_step=c.scan_step,
-                               scan_unit=c.scan_unit),
+                               scan_unit=c.scan_unit, source=self.calib_source),
                     layers=[layer.info(k) for k, layer in self.layers.items()],
                     overlay_groups=self.overlay_groups(),
                     detectors=[d for p in self.plugins for d in self._call(p, "detectors", p.detectors, lambda e: [])],
-                    plugins=[dict(id=p.ctx.id, type=p.type) for p in self.plugins], preview=self.stack.can_step)
+                    plugins=[dict(id=p.ctx.id, type=p.type) for p in self.plugins], preview=self.stack.can_step,
+                    scan_from=(getattr(self.poses[0], "metadata", None) or {}).get("scan_from"))
 
     def _call(self, p, what, fn, fallback, *args):
         """fn(*args) of plugin p; on an exception log it (with traceback the first time per plugin and method)

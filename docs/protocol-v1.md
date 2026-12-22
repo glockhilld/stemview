@@ -49,12 +49,13 @@ evenly spaced frames of a larger one. Its headers are JSON:
   "id": "tilt_series", "name": "Tilt series · 5 poses merged",
   "shape": [ny, nx], "grid": [y0, y1, x0, x1], "sig": [sy, sx], "n_poses": 5, "inpaint": true,
   "calib": {"centre": [cy, cx], "k_per_px": 0.44, "k_unit": "mrad", "ht_kv": 200.0,
-            "mrad_per_px": 0.44, "inv_nm_per_px": 0.1754, "scan_step": 0.5, "scan_unit": "nm"},
+            "mrad_per_px": 0.44, "inv_nm_per_px": 0.1754, "scan_step": 0.5, "scan_unit": "nm",
+            "source": {"k_per_px": "config", "ht_kv": "config", "scan_step": "file"}},
   "layers": [{"id": "exx", "name": "εxx", "group": "strain", "cmap": "RdBu_r", "symmetric": true, "unit": "%"}],
   "overlay_groups": [{"id": "fitted disks", "visible": true}, {"id": "bg annulus", "visible": false}],
   "detectors": [{"name": "strain spots", "det": {"kind": "spots", "points": [[y, x], ...], "r": 7}}],
   "plugins": [{"id": "spot_strain", "type": "spot_strain"}],
-  "preview": true
+  "preview": true, "scan_from": null
 }
 ```
 
@@ -62,6 +63,9 @@ evenly spaced frames of a larger one. Its headers are JSON:
 * `overlay_groups`: every group a plugin may emit (static or per point), in plugin order, with its default
   visibility. The client makes one toggle per group; a primitive whose group is not listed is shown.
 * `detectors`: virtual-detector presets offered by plugins (the client shows one button each).
+* `calib.source`: where each value comes from: `config`, `file` (metadata of the data file) or `null` (unknown).
+* `scan_from`: for a stack of frames, what its scan shape was taken from (`option`, `header NAME`, `file name`,
+  `assumed square`); `null` when the file has scan axes.
 * `preview`: the data can answer `virtual` requests with `preview` (sparse and mapped data; not chunked HDF5).
 * Session layers (virtual images kept by any client) are appended to `layers` with group `"virtual"`.
 

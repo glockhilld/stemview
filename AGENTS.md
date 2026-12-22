@@ -1,6 +1,6 @@
 # AGENTS.md
 
-stemview: viewer for 4D-STEM data (sparse raw_csr, dense HDF5 / EMD). Python server (tornado) + Svelte/WebGL2
+stemview: viewer for 4D-STEM data (sparse raw_csr, dense HDF5 / EMD, NPY, EMPAD, MIB, raw binary). Python server (tornado) + Svelte/WebGL2
 browser client + headless CLI. AI agents are first-class users: everything the browser shows is reachable from
 the command line as JSON, `.npy` and `.png`. This file is the entry point for agents; `CLAUDE.md` imports it.
 Not installed yet, or no config for the user's data: follow [`AGENT_SETUP.md`](AGENT_SETUP.md) first.
@@ -12,6 +12,8 @@ Every command below prints **exactly one JSON object on stdout**; logs and warni
 ```bash
 stemview info                      # version, protocol, installed readers / plugins
 stemview info CONFIG ...           # + per dataset: id, shape [ny, nx], sig [sy, sx], calib, layers, presets
+stemview info scan.h5              # CONFIG may be a data file everywhere; reader options: --source scan=[256,256]
+stemview init scan.mib -o scan.toml    # write the config of a data file (then add calibration, masks, maps)
 stemview schema                    # JSON Schema: config format v1, plugin options, detector kinds
 stemview dp CONFIG --y Y --x X [--h H --w W] [--pose K ...] [--no-inpaint] [-o OUT.npy|OUT.png]
 stemview layer CONFIG LAYER [-o OUT.npy|OUT.png]
@@ -26,6 +28,8 @@ Recipes:
 | Goal | Command |
 |---|---|
 | Is this config valid? Why not? | `stemview info CONFIG` → `ok`, `errors` (each `file: field: problem`); exit 1 if any |
+| Open a file without a config | `stemview info FILE` → `.datasets[0].shape`, `.sig`, `.scan_from` (check `assumed square` with the user), `.source.metadata` |
+| "N frames, and nothing says how they form a scan" | pick one of the shapes in the message with the user: `--source scan=[ny,nx]`, `--source flyback=1` |
 | Which keys may a config have? | `stemview schema` → `.config`, `.plugins.<type>`; commented examples in `examples/` |
 | Look at a diffraction pattern | `stemview dp CONFIG --y 50 --x 500 -o dp.png`, then open `dp.png` |
 | Sum of a region (ROI) | add `--h 20 --w 30` (rectangle from `(y, x)`); the whole scan = PACBED |
@@ -44,7 +48,7 @@ Rules that prevent wrong answers:
   integer values at pixel centres; detectors default to `calib.centre`. Rectangles are end-exclusive.
   Out-of-range requests are errors (the WebSocket clips instead).
 - **Units**: detector lengths are px. `n` px = `n * calib.mrad_per_px` mrad = `n * calib.inv_nm_per_px` 1/nm;
-  a factor of 0 means "not calibrated", not zero.
+  a factor of 0 means "not calibrated", not zero. `calib.source` says where a value comes from (`config`, `file`).
 - **PNG is for looking, `.npy` for values.** PNGs are contrast-stretched (`render.lo`, `render.hi` in the JSON,
   after `--scale`), small images are enlarged (`render.zoom`), NaN is magenta. Defaults: `dp` sqrt scale, gray;
   layers their own colormap. Options: `--scale linear|sqrt|log`, `--percentile LO HI`, `--cmap`, `--zoom N`.
@@ -94,7 +98,7 @@ No linter is configured; match the surrounding style (line length ≤ 120, compa
 | `src/stemview/config.py` | config format v1 (pydantic), array references, legacy conversion |
 | `src/stemview/data.py` | `Dataset` = readers + `core/` stack, correction, calibration + layers + plugins |
 | `src/stemview/overview.py` | mean pattern, bright-field disk fit, presets (`Dataset.overview()`, computed on first use) |
-| `src/stemview/readers/` | `Reader` protocol, `raw_csr.py`, `hdf5.py`, `frames.py` (dense flat files, mapped); registry via entry points `stemview.readers` |
+| `src/stemview/readers/` | `Reader` protocol, `raw_csr.py`, `hdf5.py`, `frames.py` (dense flat files, mapped), `formats.py` (NPY, EMPAD, MIB, raw: layouts and scan shape); registry via entry points `stemview.readers` |
 | `src/stemview/plugins/` | plugin interface, `spot_strain.py`; entry points `stemview.plugins` |
 | `src/stemview/core/kernels.py` | every numba kernel, and the lock they must be called with |
 | `src/stemview/detectors.py` | virtual detectors: description -> weights (`normalize_detector`, `detector_weight`) |
@@ -117,6 +121,8 @@ No linter is configured; match the surrounding style (line length ≤ 120, compa
   them apart), and never pass a non-native array to a kernel (it may be read unswapped without an error).
 - **Performance**: compare `uv run python tools/bench.py --old OTHER_CHECKOUT` before and after touching a data path.
 - **`Dataset.meta()` never reads data**: listing datasets must stay instant. What needs data goes into `overview()`.
+- **Guesses are shown**: a scan shape, a calibration or a disk that was inferred says so in `meta()` / the JSON, and what
+  does not fit is an error with suggestions, never a silent default.
 - **Previews are never results**: not cached, not kept, not exported, not in the CLI.
 - **Wire protocol** changes need `docs/protocol-v1.md`, `frontend/src/lib/protocol.ts` and `tests/test_protocol_v1.py`
   together; incompatible ones bump `PROTOCOL` (`src/stemview/protocol.py`).

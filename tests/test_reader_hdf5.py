@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from stemview.readers import Reader, available_readers, open_reader
-from stemview.readers.hdf5 import HDF5Reader, open_hdf5  # imports without h5py; opening needs it
+from stemview.readers.hdf5 import HDF5Reader, _file_calib, open_hdf5  # imports without h5py; opening needs it
 from stemview.readers.testing import ArrayReader, check_reader
 
 h5py = pytest.importorskip("h5py")
@@ -384,13 +384,56 @@ def test_registry(tmp_path, dense):
 
 def test_no_4d_data(tmp_path, dense):
     with _h5(tmp_path) as f:
-        f.create_dataset("stack", data=dense.reshape(-1, *SIG))
+        f.create_dataset("a", data=dense.reshape(-1, *SIG))
+        f.create_dataset("b", data=dense.reshape(-1, *SIG))
         f.create_dataset("image", data=dense.sum((2, 3)))
     with pytest.raises(LookupError, match="no 4D dataset") as e:
         open_hdf5(str(tmp_path / "scan.h5"))
-    assert "/stack" in str(e.value) and "/image" not in str(e.value)
-    with pytest.raises(ValueError, match="4D"):
-        open_hdf5(f"{tmp_path / 'scan.h5'}:/stack")
+    assert "/a" in str(e.value) and "/b" in str(e.value) and "/image" not in str(e.value)
+    with pytest.raises(ValueError, match="4D .* or 3D"):
+        open_hdf5(f"{tmp_path / 'scan.h5'}:/image")
+
+
+@pytest.mark.parametrize("kw", [{}, dict(chunks=(4, *SIG), compression="gzip"), dict(chunks=(1, 24, 32))])
+def test_frame_stack(tmp_path, dense, kw):
+    """A 3D stack is a scan once its shape is known; contiguous ones are mapped, chunked ones read in blocks."""
+    with _h5(tmp_path) as f:
+        f.create_dataset("entry/data", data=dense.reshape(-1, *SIG), **kw)
+    p = str(tmp_path / "scan.h5")
+    r = open_reader("hdf5", p, scan=list(NAV), chunk_mb=0.05)
+    assert r.metadata["mapped"] is r.can_step is (not kw) and r.metadata["scan_from"] == "option"
+    check_reader(r, dense)
+    check_reader(open_hdf5(p, scan=list(NAV), mmap=False), dense)
+    fly = open_hdf5(p, scan=[NAV[0], NAV[1] - 2], flyback=2)
+    check_reader(fly, dense[:, :-2])
+    with pytest.raises(ValueError, match="63 frames"):
+        open_hdf5(p)
+    with pytest.raises(ValueError, match="axes"):
+        open_hdf5(p, scan=list(NAV), axes="ny nx sy sx")
+
+
+def test_scan_options_are_for_stacks(tmp_path, dense):
+    with _h5(tmp_path) as f:
+        f["data"] = dense
+    with pytest.raises(ValueError, match="3D stacks"):
+        open_hdf5(str(tmp_path / "scan.h5"), scan=[7, 9])
+
+
+def test_calibration_from_the_file(tmp_path, dense):
+    """What a dataset uses when its config is silent, in the units a config uses."""
+    with _h5(tmp_path) as f:
+        _write_emdfile(f, dense)
+    assert open_hdf5(str(tmp_path / "scan.h5")).metadata["calib"] == dict(k_per_px=0.44, k_unit="mrad", scan_step=1.5,
+                                                                          scan_unit="nm")
+    base = {"calibration": {"Q_pixel_size": 0.02, "Q_pixel_units": "A^-1", "R_pixel_size": 5, "R_pixel_units": "A"}}
+    c = _file_calib(base)
+    assert c == dict(k_per_px=pytest.approx(0.2), k_unit="1/nm", scan_step=0.5, scan_unit="nm")
+    dims = lambda k, u, k2=None: {t: dict(step=s, units=u) for t, s in (("sy", k), ("sx", k2 or k))}     # noqa: E731
+    assert _file_calib({"dims": dims(0.1, r"$A^{-1}$")}) == dict(k_per_px=pytest.approx(1.0), k_unit="1/nm")
+    assert _file_calib({"dims": dims(-0.1, "1/nm")})["k_per_px"] == 0.1
+    for none in ({}, {"dims": dims(1, "[pix]")}, {"dims": dims(0.1, "1/nm", 0.2)}, {"dims": dims(0.0, "mrad")},
+                 {"calibration": {"Q_pixel_size": 1, "Q_pixel_units": "pixels"}}):
+        assert _file_calib(none) == {}
 
 
 def test_two_candidates(tmp_path, dense):

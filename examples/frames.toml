@@ -1,0 +1,20 @@
+# A dense scan in a flat file (reader "frames"): .npy, EMPAD .raw, Merlin .mib, or any raw binary.
+# Often no config is needed at all: `stemview serve scan.mib`. `stemview init scan.mib -o scan.toml` writes this file.
+schema = 1
+name = "Merlin scan"
+
+[source]
+reader = "frames"
+poses = ["scan.mib"]
+scan = [256, 256]            # [ny, nx]; default: the .hdr / .xml next to the file, the file name, or a square
+flyback = 1                  # frames dropped at the end of every scan row
+# skip_frames = 0            # frames dropped at the start
+# For a raw binary file, describe it:
+# dtype = "<u2"              # numpy notation: "<u2" little-endian uint16, ">u2" big-endian, "<f4" float32
+# sig = [256, 256]           # detector [rows, columns]
+# offset = 0                 # bytes before the first frame
+# gap = 0                    # bytes between two frames
+
+[calib]
+k_per_px = 0.5
+k_unit = "mrad"

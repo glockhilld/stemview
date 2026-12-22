@@ -3,6 +3,7 @@
     reader = open_hdf5("scan.h5")                              # auto-discovery
     reader = open_hdf5("scan.h5:/entry/data/data")             # explicit dataset (also: dataset="/entry/...")
     reader = open_hdf5("scan.h5", axes="sy sx ny nx")          # on-disk axis order other than (ny, nx, sy, sx)
+    reader = open_hdf5("stack.h5", scan=[256, 256])            # a 3D stack of frames, scanned row by row
 
 Requires ``h5py`` (``pip install 'stemview[hdf5]'``).
 
@@ -11,6 +12,8 @@ Discovery (no internal path, or the path names a group): within the file (or tha
    LiberTEM test data, ...) or ``"array"`` (EMD 1.0 as written by emdfile / py4DSTEM >= 0.14) whose ``data``
    dataset is 4D;
 2. otherwise every 4D numeric dataset (e.g. HyperSpy ``.hspy``: ``/Experiments/<title>/data``).
+3. in a file without 4D data, the 3D numeric dataset (frames, sy, sx): options ``scan``, ``skip_frames``, ``flyback``
+   and the scan-shape rules of readers/formats.py.
 Exactly one candidate must remain; otherwise the error lists them and says how to choose.
 
 Axis order: default ``ny nx sy sx`` (scan rows, scan cols, detector rows, detector cols - what py4DSTEM, LiberTEM
@@ -36,6 +39,7 @@ and releases the GIL, so several threads overlap computation with each other's r
 """
 from __future__ import annotations
 
+import re
 import threading
 from pathlib import Path
 
@@ -51,6 +55,7 @@ try:                            # optional: registers bitshuffle / LZ4 / Blosc /
 except ImportError:
     pass
 
+from .formats import scan_shape
 from .frames import FrameReader, map_frames
 
 __all__ = ["DEFAULT_CHUNK_MB", "HDF5Reader", "open_hdf5"]
@@ -63,7 +68,7 @@ _MIN_CACHE = 1 << 20            # HDF5's default chunk cache (1 MiB)
 
 
 def open_hdf5(location: str, *, dataset: str | None = None, axes=None, chunk_mb: float = DEFAULT_CHUNK_MB,
-              swmr: bool = False, mmap: bool = True) -> HDF5Reader:
+              swmr: bool = False, mmap: bool = True, scan=None, skip_frames: int = 0, flyback: int = 0) -> HDF5Reader:
     """Reader factory for the ``hdf5`` entry point.
 
     ``location``: ``path/to/file.h5`` or ``path/to/file.h5:/internal/path`` (a dataset, or a group to search in).
@@ -71,6 +76,7 @@ def open_hdf5(location: str, *, dataset: str | None = None, axes=None, chunk_mb:
     (on-disk axis order, e.g. ``"sy sx ny nx"`` or a list of the four names), ``chunk_mb`` (memory budget per read
     in MiB, default 256), ``swmr`` (open in SWMR read mode, for a file that a SWMR writer still appends to), ``mmap``
     (default true: map uncompressed data; false: always read through HDF5, e.g. on a spinning disk under Windows).
+    For a 3D stack: ``scan`` ([ny, nx]), ``skip_frames`` (at the start), ``flyback`` (dropped after every scan row).
     """
     if h5py is None:
         raise ImportError("the hdf5 reader needs h5py: pip install 'stemview[hdf5]'") from _H5PY_ERROR
@@ -78,7 +84,7 @@ def open_hdf5(location: str, *, dataset: str | None = None, axes=None, chunk_mb:
     if internal is not None and dataset is not None and _norm(internal) != _norm(dataset):
         raise ValueError(f"dataset given twice: {internal!r} in the location and dataset={dataset!r}")
     return HDF5Reader(path, dataset=internal if internal is not None else dataset, axes=axes,
-                      chunk_mb=chunk_mb, swmr=swmr, mmap=mmap)
+                      chunk_mb=chunk_mb, swmr=swmr, mmap=mmap, scan=scan, skip_frames=skip_frames, flyback=flyback)
 
 
 class HDF5Reader:
@@ -93,7 +99,7 @@ class HDF5Reader:
     can_step = False
 
     def __init__(self, path, *, dataset: str | None = None, axes=None, chunk_mb: float = DEFAULT_CHUNK_MB,
-                 swmr: bool = False, mmap: bool = True):
+                 swmr: bool = False, mmap: bool = True, scan=None, skip_frames: int = 0, flyback: int = 0):
         if h5py is None:
             raise ImportError("the hdf5 reader needs h5py: pip install 'stemview[hdf5]'") from _H5PY_ERROR
         if not chunk_mb > 0:
@@ -103,18 +109,27 @@ class HDF5Reader:
         self._lock = threading.Lock()
         self._file = h5py.File(self.path, "r", swmr=bool(swmr))
         try:
-            self._setup(dataset, axes)
-            if mmap and not swmr:
-                self._map()
+            ds, emd_group = _resolve(self._file, dataset)
+            if ds.dtype.kind not in "biuf":
+                raise TypeError(f"{self.path}:{ds.name} has dtype {ds.dtype}; only real numeric data is supported")
+            mmap = mmap and not swmr
+            if ds.ndim == 3:
+                if axes is not None:
+                    raise ValueError(f"axes: {self.path}:{ds.name} is a stack (frames, sy, sx), its order is fixed")
+                self._setup_stack(ds, mmap, scan, skip_frames, flyback)
+            elif scan is not None or skip_frames or flyback:
+                raise ValueError(f"scan, skip_frames and flyback are for 3D stacks; {self.path}:{ds.name} has shape "
+                                 f"{ds.shape}")
+            else:
+                self._setup(ds, emd_group, axes)
+                if mmap:
+                    self._map()
         except BaseException:
             self._file.close()
             raise
 
     # ------------------------------------------------------------------ setup
-    def _setup(self, dataset, axes):
-        ds, emd_group = _resolve(self._file, dataset)
-        if ds.dtype.kind not in "biuf":
-            raise TypeError(f"{self.path}:{ds.name} has dtype {ds.dtype}; only real numeric data is supported")
+    def _setup(self, ds, emd_group, axes):
         dims = _emd_dims(emd_group) if emd_group is not None else _hspy_dims(ds)
         if axes is not None:
             order, source = _parse_axes(axes), "option"
@@ -138,11 +153,7 @@ class HDF5Reader:
         else:
             self._nav_chunk = (1, max(1, self.nav_shape[1]))
             chunk_nbytes = 0
-        # reopen the dataset with a chunk cache that holds a few chunks (at least one, at most the budget)
-        cache = max(_MIN_CACHE, min(4 * chunk_nbytes, self.chunk_bytes), chunk_nbytes)
-        dapl = h5py.h5p.create(h5py.h5p.DATASET_ACCESS)
-        dapl.set_chunk_cache(_CACHE_SLOTS, cache, 0.75)
-        self._ds = h5py.Dataset(h5py.h5d.open(ds.file.id, ds.name.encode(), dapl))   # ds.file: external links
+        cache = self._open(ds, chunk_nbytes)
 
         # how disk axes map onto (nav, sig)
         self._nav_axes = tuple(i for i, t in enumerate(order) if t in _NAV)     # disk positions, disk order
@@ -152,16 +163,45 @@ class HDF5Reader:
         self._sig_disk_shape = tuple(ds.shape[i] for i in self._sig_axes)
         self.metadata = self._collect_metadata(ds, emd_group, dims, source, cache)
 
-    def _map(self):
-        """Replace the Reader methods by those of a FrameReader if the frames lie in the file one after the other."""
+    def _open(self, ds, chunk_nbytes) -> int:
+        """Reopen `ds` with a chunk cache that holds a few chunks (at least one, at most the budget); its size."""
+        cache = max(_MIN_CACHE, min(4 * chunk_nbytes, self.chunk_bytes), chunk_nbytes)
+        dapl = h5py.h5p.create(h5py.h5p.DATASET_ACCESS)
+        dapl.set_chunk_cache(_CACHE_SLOTS, cache, 0.75)
+        self._ds = h5py.Dataset(h5py.h5d.open(ds.file.id, ds.name.encode(), dapl))   # ds.file: external links
+        return cache
+
+    def _mapped(self) -> dict | None:
+        """FrameReader arguments that map the data, if the frames lie in the file one after the other."""
         ds = self._ds
         offset = ds.id.get_offset()             # None: chunked, compact, external storage, virtual or never written
-        if ds.chunks is not None or offset is None or self.axes != CANONICAL:
-            return
-        r = FrameReader(self.nav_shape, self.sig_shape,        # ds.file: an external link leads to another file
-                        **map_frames(ds.file.filename, ds.dtype, self.sig_shape, offset), block_bytes=self.chunk_bytes)
+        if ds.chunks is not None or offset is None:
+            return None
+        n = int(np.prod(ds.shape[:-2]))         # ds.file: an external link leads to another file
+        return dict(map_frames(ds.file.filename, ds.dtype, ds.shape[-2:], offset), count=n)
+
+    def _use(self, r: FrameReader):
+        """Let `r` answer the Reader methods."""
         self.sum_frames, self.virtual_rows, self.warmup = r.sum_frames, r.virtual_rows, r.warmup
-        self.can_step, self.metadata["mapped"] = r.can_step, True
+        self.can_step = self.metadata["mapped"] = r.can_step
+
+    def _map(self):
+        data = self._mapped() if self.axes == CANONICAL else None
+        if data is not None:
+            self._use(FrameReader(self.nav_shape, self.sig_shape, **data, block_bytes=self.chunk_bytes))
+
+    def _setup_stack(self, ds, mmap, scan, skip, flyback):
+        """A 3D dataset (frames, sy, sx): mapped if possible, else read through HDF5 in blocks of whole chunks."""
+        cache = self._open(ds, int(np.prod(ds.chunks)) * ds.dtype.itemsize if ds.chunks else 0)
+        self.dataset, self.axes, self.dtype = ds.name, ("frames", "sy", "sx"), ds.dtype
+        self.sig_shape = (int(ds.shape[1]), int(ds.shape[2]))
+        self.n_sig = self.sig_shape[0] * self.sig_shape[1]
+        self.nav_shape, rule = scan_shape(ds.shape[0], scan, None, self.path.name, skip, flyback)
+        self.nbytes = ds.size * ds.dtype.itemsize
+        self.metadata = dict(self._collect_metadata(ds, None, [], "stack", cache), frames=int(ds.shape[0]), scan_from=rule)
+        data = (self._mapped() if mmap else None) or dict(count=ds.shape[0], src=self._ds)
+        self._use(FrameReader(self.nav_shape, self.sig_shape, **data, skip=skip, flyback=flyback,
+                              block_bytes=self.chunk_bytes))
 
     def _collect_metadata(self, ds, emd_group, dims, axes_source, cache):
         """Format/layout facts plus cheaply available calibration.
@@ -170,6 +210,7 @@ class HDF5Reader:
         numeric axis vectors, ``origin`` and ``step`` (from the first two entries) - from EMD ``dim`` datasets or
         HyperSpy ``axis-i`` groups. ``calibration``: the scalar entries of a py4DSTEM ``Calibration`` (e.g.
         ``Q_pixel_size``, ``Q_pixel_units``, ``R_pixel_size``, ``R_pixel_units``, ``QR_rotation_degrees``).
+        ``calib``: what of these a dataset uses unless its config says otherwise (see `_file_calib`).
         """
         md = {
             "format": _format_of(emd_group, ds),
@@ -194,6 +235,7 @@ class HDF5Reader:
             cal = _py4dstem_calibration(emd_group)
             if cal:
                 md["calibration"] = cal
+        md["calib"] = _file_calib(md)
         return md
 
     # ------------------------------------------------------------------ lifecycle
@@ -333,9 +375,11 @@ def _resolve(f, internal):
         return _discover(obj, f"{f.filename}:{obj.name}")
     if not isinstance(obj, h5py.Dataset):
         raise TypeError(f"{f.filename}:{obj.name} is neither a dataset nor a group")
+    if obj.ndim == 3:
+        return obj, None
     if obj.ndim != 4:
-        raise ValueError(f"{f.filename}:{obj.name} has shape {obj.shape}; a 4D (scan, scan, detector, detector) "
-                         "dataset is required (flat 3D frame stacks are not supported yet)")
+        raise ValueError(f"{f.filename}:{obj.name} has shape {obj.shape}; a 4D (scan, scan, detector, detector) or 3D "
+                         "(frames, detector, detector) dataset is required")
     parent = obj.parent
     emd = parent if obj.name.rsplit("/", 1)[-1] == "data" and _emd_type(parent) is not None else None
     return obj, emd
@@ -375,7 +419,10 @@ def _discover(group, where):
         raise LookupError(
             f"{where} holds {len(plain)} 4D datasets; choose one with 'file.h5:/path' or the 'dataset' option:"
             + _listing(plain, "\n", ""))
-    hint = _listing(nd3, " Datasets with >= 3 dims (flat frame stacks are not supported yet):\n", "") if nd3 else ""
+    stacks = [d for d in nd3 if d.ndim == 3]
+    if len(stacks) == 1:
+        return stacks[0], None
+    hint = _listing(nd3, " Datasets with >= 3 dims (name a 3D frame stack with 'file.h5:/path'):\n", "") if nd3 else ""
     raise LookupError(f"no 4D dataset found in {where}.{hint}")
 
 
@@ -522,3 +569,36 @@ def _py4dstem_calibration(group):
         if g.name == "/":
             return {}
         g = g.parent
+
+
+_NM = {"nm": 1.0, "a": 0.1, "å": 0.1, "angstrom": 0.1, "ang": 0.1, "pm": 1e-3, "um": 1e3, "µm": 1e3, "μm": 1e3}
+_K = {"mrad": ("mrad", 1.0), "rad": ("mrad", 1e3)}
+_K |= {f.format(u): ("1/nm", 1 / nm) for u, nm in _NM.items() for f in ("1/{}", "{}^-1", "{}-1", "{}⁻¹")}
+
+
+def _file_calib(md) -> dict:
+    """Pixel sizes as a dataset config writes them: ``k_per_px`` + ``k_unit``, ``scan_step`` + ``scan_unit`` (nm).
+    From the py4DSTEM Calibration, else from the axes (if both axes of a pair agree); unknown units are left out."""
+    def pair(a, b):
+        d = [md.get("dims", {}).get(t, {}) for t in (a, b)]
+        steps = [abs(x.get("step", 0)) for x in d]
+        ok = steps[0] > 0 and abs(steps[0] - steps[1]) <= 0.01 * steps[0] and d[0]["units"] == d[1]["units"]
+        return (steps[0], d[0]["units"]) if ok else (None, "")
+
+    def size(name, a, b):
+        cal = md.get("calibration", {})
+        v, u = cal.get(f"{name}_pixel_size"), cal.get(f"{name}_pixel_units")
+        v, u = (v, u) if isinstance(v, (int, float)) and isinstance(u, str) and _norm_unit(u) in (_NM | _K) else pair(a, b)
+        return v, _norm_unit(u)
+    out = {}
+    v, u = size("Q", "sy", "sx")
+    if v and u in _K:
+        out.update(k_per_px=float(v * _K[u][1]), k_unit=_K[u][0])
+    v, u = size("R", "ny", "nx")
+    if v and u in _NM:
+        out.update(scan_step=float(v * _NM[u]), scan_unit="nm")
+    return out
+
+
+def _norm_unit(u: str) -> str:
+    return re.sub(r"[\s${}\[\]()]", "", u).lower()

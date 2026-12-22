@@ -32,8 +32,10 @@ import numpy as np
 from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, PlainValidator, PrivateAttr, TypeAdapter,
                       ValidationError, ValidationInfo, field_validator, model_validator)
 
+from .core.cache import file_part
 from .errors import ConfigError
 from .plugins import PluginOptions, plugin_class
+from .readers import reader_for
 
 log = logging.getLogger("stemview")
 CMAPS = ("gray", "viridis", "inferno", "magma", "RdBu_r", "PiYG")      # colormaps the client knows
@@ -280,7 +282,7 @@ def parse_v1(data: dict, origin: str, base) -> DatasetConfig:
 
 
 # --------------------------------------------------------------------------- legacy ([[dataset]]) configs
-def _portable(path: str, rel_to) -> str:
+def portable(path: str, rel_to) -> str:
     """Absolute path, or relative to `rel_to` if both share a directory below the file-system root."""
     p = os.path.abspath(path)
     if rel_to is None:
@@ -297,7 +299,7 @@ def legacy_to_v1(entry: dict, rel_to=None) -> dict:
     """One pre-v1 [[dataset]] table -> v1 dict. Legacy paths are relative to the working directory; they become
     absolute, or relative to `rel_to` (the directory the v1 file will live in) where that is sensible."""
     g = lambda k: entry.get(k) or None                       # noqa: E731  (legacy treats "" / None as absent)
-    pth = lambda p: _portable(str(p), rel_to)                 # noqa: E731
+    pth = lambda p: portable(str(p), rel_to)                 # noqa: E731
     ref = lambda p, key, index=None: pth(p) + f":{key}" + (f"[{index}]" if index is not None else "")  # noqa
     out = {"schema": 1, "id": entry.get("id")}
     if "name" in entry:
@@ -362,8 +364,28 @@ def read_legacy(path) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- loading
-def read_config(path) -> list[DatasetConfig | ConfigError]:
-    """All datasets of one config file, each validated on its own: a bad one does not hide the others."""
+def is_config(path) -> bool:
+    """Is this TOML file a dataset config (or too broken to tell), not e.g. a raw_csr descriptor?"""
+    try:
+        data = tomllib.loads(Path(path).read_text())
+    except (tomllib.TOMLDecodeError, OSError, UnicodeDecodeError):
+        return True
+    return "schema" in data or "dataset" in data
+
+
+def read_config(path, options=None) -> list[DatasetConfig | ConfigError]:
+    """All datasets of one config file, each validated on its own: a bad one does not hide the others. A data file
+    (or raw_csr descriptor) is a dataset of its own; `options` are reader options for it."""
+    file = file_part(str(path))
+    if not file.lower().endswith(".toml") or not is_config(file):
+        try:
+            return [parse_v1(data_config(path, options), str(path), os.getcwd())]
+        except ConfigError as e:
+            return [e]
+        except (OSError, ValueError) as e:
+            return [ConfigError(f"{path}: {e}")]
+    if options:
+        return [ConfigError(f"{path}: --source is for data files; set these keys in the config's [source] table")]
     path = Path(path)
     try:
         data = tomllib.loads(path.read_text())
@@ -377,9 +399,6 @@ def read_config(path) -> list[DatasetConfig | ConfigError]:
         except ConfigError as e:
             return [e]
     entries = data.get("dataset")
-    if entries is None:
-        log.warning("%s: not a stemview config (no `schema = 1`, no [[dataset]] tables), skipped", path)
-        return []
     if not isinstance(entries, list) or not all(isinstance(c, dict) for c in entries):
         return [ConfigError(f"{path}: 'dataset' must be an array of tables ([[dataset]])")]
     log.warning("%s: [[dataset]] configs are deprecated; convert with `stemview convert-config %s DIR/` "
@@ -453,6 +472,15 @@ def _toml_value(v) -> str:
     raise TypeError(f"cannot write {type(v).__name__} to TOML")
 
 
+def data_config(location, options=None) -> dict:
+    """The v1 dict of a dataset that is just a data file (`location`, may carry an internal path): the reader found
+    from the file, `options` for it, everything else default."""
+    file = file_part(str(location))
+    ident = re.sub(r"[/?#]+", "_", Path(file).stem) or "data"
+    return dict(schema=1, id=ident, source=dict(reader=reader_for(location), poses=[os.path.abspath(file) +
+                str(location)[len(file):]], **(options or {})))
+
+
 def dump_toml(d: dict) -> str:
     """Minimal TOML writer for config dicts: scalars/lists, one level of tables and arrays of tables."""
     lines = [f"{k} = {_toml_value(v)}" for k, v in d.items() if not isinstance(v, (dict, list)) or
@@ -499,7 +527,7 @@ def convert_legacy_file(old, outdir, force=False, allow_missing=False) -> list[P
                                   "--allow-missing and check [correction] by hand")
             log.warning("%s: %s; W rows are assumed to follow np.flatnonzero(mask)", out, msg)
             header += (f"#\n# WARNING: {msg}.\n# If it does, add to [correction]:  mask_idx = "
-                       f"\"{_portable(prep, outdir)}:mask_idx\"\n# Without it, W rows are taken to follow "
+                       f"\"{portable(prep, outdir)}:mask_idx\"\n# Without it, W rows are taken to follow "
                        "np.flatnonzero(mask); a W in another order inpaints the wrong pixels.\n")
         text = header + dump_toml(legacy_to_v1(entry, rel_to=outdir))
         parse_v1(tomllib.loads(text), str(out), outdir)

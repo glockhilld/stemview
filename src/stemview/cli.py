@@ -6,6 +6,7 @@
                    [--json]
     stemview stop   [--port 9123 | --pid-file PATH] [--timeout S] [--json]
     stemview status [--port 9123 | --pid-file PATH] [--json]
+    stemview init FILE [-o OUT.toml] [--source KEY=VALUE ...] [--force]     write the config of a data file
     stemview convert-config OLD.toml OUTDIR [--force] [--allow-missing]
     stemview --version
 
@@ -17,13 +18,15 @@ Headless (no server, no browser; for scripts and AI agents): one JSON object on 
     stemview layer   CONFIG LAYER [-o OUT.npy|OUT.png]
     stemview virtual CONFIG --det JSON|PRESET [--det ...] [--no-inpaint] [--no-cache] [-o OUT.npy|OUT.png]
     stemview calibrate CONFIG [-o OUT.npy|OUT.png]         mean pattern, bright-field disk, detectors made from it
-        common: [--dataset ID] [--cmap NAME] [--scale linear|sqrt|log] [--percentile LO HI] [--zoom N]
+        common: [--dataset ID] [--source KEY=VALUE ...] [--cmap NAME] [--scale linear|sqrt|log] [--percentile LO HI] [--zoom N]
 
 Exit codes: 0 ok, 1 error (`stemview: error: ...` on stderr; commands that print JSON also print
 {"ok": false, "error": ...}), 2 usage, 3 `status`: not running, 130 interrupted.
 
 Each CONFIG is a dataset TOML (format v1: `schema = 1`, one dataset per file; or a pre-v1 file with
-``[[dataset]]`` tables, deprecated), or a directory whose ``*.toml`` files are all loaded (in sorted order).
+``[[dataset]]`` tables, deprecated), a directory whose ``*.toml`` files are all loaded (in sorted order), or a data
+file (HDF5 / EMD, .npy, EMPAD .raw, Merlin .mib, raw_csr descriptor, raw binary), opened with default settings;
+``--source KEY=VALUE`` sets options of its reader, e.g. ``--source scan=[256,256]``.
 A dataset whose config or data is broken is reported and skipped; `serve` fails only if no dataset loads.
 """
 from __future__ import annotations
@@ -33,6 +36,7 @@ import json
 import logging
 import os
 import sys
+import tomllib
 from pathlib import Path
 
 from . import __version__, daemon
@@ -42,29 +46,51 @@ log = logging.getLogger("stemview")
 
 
 def config_files(args) -> list[Path]:
-    """Expand CONFIG arguments: a file is used as is, a directory contributes its ``*.toml`` files (sorted)."""
+    """Expand CONFIG arguments: a file is used as is (a data file may carry an internal path, scan.h5:/data), a
+    directory contributes the configs among its ``*.toml`` files (sorted)."""
+    from .config import is_config
+    from .core.cache import file_part
+
     files = []
     for arg in args:
         p = Path(arg)
         if p.is_dir():
             found = sorted(f for f in p.glob("*.toml") if f.is_file())
             if not found:
-                raise ConfigError(f"no *.toml files in directory {arg}")
-            files += found
-        elif p.is_file():
+                raise ConfigError(f"no *.toml files in directory {arg} (name a data file itself to open it)")
+            for f in found:
+                if is_config(f):
+                    files.append(f)
+                else:
+                    log.warning("%s: not a stemview config (no `schema = 1`, no [[dataset]] tables), skipped", f)
+        elif os.path.isfile(file_part(str(arg))):
             files.append(p)
         else:
             raise ConfigError(f"config not found: {arg}")
     return files
 
 
-def collect_datasets(args, only=None) -> list:
+def source_options(pairs) -> dict:
+    """``--source KEY=VALUE``: VALUE as in TOML; what is not valid TOML is a string (dtype=<u2)."""
+    out = {}
+    for pair in pairs or ():
+        key, eq, value = pair.partition("=")
+        if not eq or not key.strip().isidentifier():
+            raise ConfigError(f"--source {pair!r}: expected KEY=VALUE, e.g. scan=[256,256]")
+        try:
+            out[key.strip()] = tomllib.loads(f"v = {value}")["v"]
+        except tomllib.TOMLDecodeError:
+            out[key.strip()] = value.strip()
+    return out
+
+
+def collect_datasets(args, only=None, source=None) -> list:
     """Validated dataset configs from the CONFIG arguments; invalid ones and duplicate ids are logged and skipped."""
     from .config import read_config        # imports pydantic / numpy: keep `stemview --version` / `--help` fast
 
     configs, ids = [], set()
     for f in config_files(args):
-        for c in read_config(f):
+        for c in read_config(f, source):
             if isinstance(c, ConfigError):
                 log.error("skipped: %s", c)
             elif c.id in ids:
@@ -106,6 +132,7 @@ def cmd_serve(a) -> int:
         child += ["--only", *a.only] if a.only else []
         child += ["--allow-host", *a.allow_host] if a.allow_host else []
         child += ["--cache-dir", str(_abs(a.cache_dir))] if a.cache_dir else []
+        child += [v for s in a.source or () for v in ("--source", s)]
         pid, err = daemon.spawn(child, log_file, a.start_timeout)
         if err:
             raise ConfigError(err)
@@ -117,7 +144,7 @@ def cmd_serve(a) -> int:
         return 0
 
     try:
-        cfg = collect_datasets(a.configs, a.only)
+        cfg = collect_datasets(a.configs, a.only, source_options(a.source))
         from .core import VirtualCache
         from .server import serve
 
@@ -194,7 +221,7 @@ def cmd_info(a) -> int:
     from . import headless
 
     out = headless.environment()
-    datasets, errors = headless.load(config_files(a.configs), a.only) if a.configs else ({}, [])
+    datasets, errors = headless.load(config_files(a.configs), a.only, source_options(a.source)) if a.configs else ({}, [])
     if a.only:
         errors += [f"--only: unknown dataset id {i}" for i in a.only if i not in datasets]
     out.update(ok=not errors, datasets=[headless.describe_dataset(d) for d in datasets.values()], errors=errors)
@@ -207,6 +234,19 @@ def cmd_schema(a) -> int:
 
     _emit(headless.schema())
     return 0
+
+
+def cmd_init(a) -> int:
+    from . import headless
+
+    _emit(dict(ok=True, **headless.init(a.file, a.output, source_options(a.source), a.force)))
+    return 0
+
+
+def _open(a):
+    from . import headless
+
+    return headless.open_dataset(a.config, a.dataset, source_options(a.source))
 
 
 def _finish(a, img, info, **defaults) -> int:
@@ -229,16 +269,14 @@ def _finish(a, img, info, **defaults) -> int:
 def cmd_dp(a) -> int:
     from . import headless
 
-    ds = headless.open_dataset(a.config, a.dataset)
-    img, info = headless.dp(ds, a.y, a.x, a.h, a.w, a.pose, not a.no_inpaint)
+    img, info = headless.dp(_open(a), a.y, a.x, a.h, a.w, a.pose, not a.no_inpaint)
     return _finish(a, img, info, scale="sqrt")
 
 
 def cmd_layer(a) -> int:
     from . import headless
 
-    ds = headless.open_dataset(a.config, a.dataset)
-    img, info = headless.layer(ds, a.layer)
+    img, info = headless.layer(_open(a), a.layer)
     return _finish(a, img, info, cmap=info["layer"]["cmap"], symmetric=info["layer"]["symmetric"])
 
 
@@ -252,7 +290,7 @@ def cmd_virtual(a) -> int:
             dets.append(json.loads(d) if d.lstrip().startswith("{") else d)
         except json.JSONDecodeError as e:
             raise ConfigError(f"--det {d!r}: invalid JSON: {e}") from None
-    ds = headless.open_dataset(a.config, a.dataset)
+    ds = _open(a)
     cache = None if a.no_cache else VirtualCache(a.cache_dir)
     img, info = headless.virtual(ds, dets, not a.no_inpaint, cache)
     return _finish(a, img, info)
@@ -261,13 +299,21 @@ def cmd_virtual(a) -> int:
 def cmd_calibrate(a) -> int:
     from . import headless
 
-    img, info = headless.calibrate(headless.open_dataset(a.config, a.dataset))
+    img, info = headless.calibrate(_open(a))
     return _finish(a, img, info, scale="log")
+
+
+def _source_arg(p):
+    p.add_argument("--source", action="append", metavar="KEY=VALUE",
+                   help="reader option for a data file given instead of a config, e.g. scan=[256,256], flyback=1, "
+                        "dtype=<u2 (repeat for several)")
 
 
 def _query_parser(sub, name, func, text, description):
     p = sub.add_parser(name, help=text, description=description)
-    p.add_argument("config", metavar="CONFIG", help="dataset TOML file (or a directory of them, with --dataset)")
+    p.add_argument("config", metavar="CONFIG", help="dataset TOML file or data file (or a directory of configs, with "
+                                                    "--dataset)")
+    _source_arg(p)
     p.add_argument("--dataset", metavar="ID", help="dataset id, when the config holds several")
     p.set_defaults(func=func, json=True)
     return p
@@ -287,7 +333,7 @@ def _output_args(p, what):
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="stemview", description="Live 4D-STEM data viewer (tornado + browser client)",
-                                 epilog="Scripts and AI agents: info, schema, dp, layer, virtual and calibrate need no server and "
+                                 epilog="Scripts and AI agents: info, schema, dp, layer, virtual, calibrate and init need no server and "
                                         "print one JSON object on stdout (errors: exit 1 and {\"ok\": false, "
                                         "\"error\": ...}); start with `stemview info CONFIG`. Guide: AGENTS.md")
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -299,8 +345,9 @@ def build_parser() -> argparse.ArgumentParser:
                                "an SSH tunnel, e.g. ssh -L 9123:127.0.0.1:9123 server, then open "
                                "http://localhost:9123/")
     sp.add_argument("configs", nargs="+", metavar="CONFIG",
-                    help="dataset TOML file (v1: one dataset per file; or legacy [[dataset]] tables), or a "
-                         "directory: every *.toml in it is loaded")
+                    help="dataset TOML file (v1: one dataset per file; or legacy [[dataset]] tables), a data file, or "
+                         "a directory: every config in it is loaded")
+    _source_arg(sp)
     sp.add_argument("--host", default="127.0.0.1", help="listen address (default: localhost; use an SSH tunnel)")
     sp.add_argument("--port", type=int, default=9123, help="listen port (default: 9123)")
     sp.add_argument("--only", nargs="+", metavar="ID", help="dataset ids to load (default: all)")
@@ -339,6 +386,16 @@ def build_parser() -> argparse.ArgumentParser:
                            help="seconds to wait after SIGTERM before SIGKILL (default: 10)")
         p.set_defaults(func=func)
 
+    np_ = sub.add_parser("init", help="write the config of a data file",
+                         description="Open a data file, work out its layout and write it as a config (format v1): the "
+                                     "scan shape, the calibration found in the file and the options given here. "
+                                     "Prints JSON with the text and where each value comes from.")
+    np_.add_argument("file", metavar="FILE", help="data file (scan.h5:/path names a dataset inside)")
+    np_.add_argument("-o", "--output", metavar="OUT.toml", help="where to write it (default: only print)")
+    np_.add_argument("--force", action="store_true", help="overwrite an existing file")
+    _source_arg(np_)
+    np_.set_defaults(func=cmd_init, json=True)
+
     cp = sub.add_parser("convert-config", help="convert a legacy [[dataset]] config into v1 files",
                         description="Write one v1 config (schema = 1) per [[dataset]] table of OLD into OUTDIR, "
                                     "named <id>.toml. Relative paths in OLD are taken relative to the current "
@@ -356,7 +413,8 @@ def build_parser() -> argparse.ArgumentParser:
                         description="Print one JSON object: what is installed and, for every CONFIG, the dataset "
                                     "metadata (shape, detector, calibration, layers, detector presets) or the "
                                     "reason it does not load (\"errors\"; exit 1). Use it to check a config.")
-    ip.add_argument("configs", nargs="*", metavar="CONFIG", help="dataset TOML file or directory of them")
+    ip.add_argument("configs", nargs="*", metavar="CONFIG", help="dataset TOML file, data file or directory of configs")
+    _source_arg(ip)
     ip.add_argument("--only", nargs="+", metavar="ID", help="dataset ids to load (default: all)")
     ip.set_defaults(func=cmd_info, json=True)
 

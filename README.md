@@ -13,7 +13,8 @@ A live browser viewer for 4D-STEM data, sparse or dense.
 > afterwards (patterns, virtual images and strain tables without a browser) is in [`AGENTS.md`](AGENTS.md).
 
 stemview reads 4D-STEM scans stored in the sparse **raw_csr** format (as written by LiberTEM-compatible
-converters) or in dense **HDF5 / EMD** files directly from disk and lets you explore them in a web browser:
+converters), in dense **HDF5 / EMD** files or in flat **NPY, EMPAD, Merlin MIB** and raw binary files directly from
+disk and lets you explore them in a web browser:
 
 - hover over a real-space map to see the diffraction pattern (DP) at that scan position, live;
 - drag a region of interest (ROI) to see the summed DP of that region;
@@ -61,20 +62,22 @@ running `stemview serve`: the Vite dev server (http://localhost:5173) proxies th
 On the machine that holds the data:
 
 ```bash
-stemview serve configs/            # every *.toml in the directory, one dataset per file
+stemview serve scan.h5             # a data file: no config needed
+stemview serve configs/            # every config (*.toml) in the directory, one dataset per file
 ```
 
-`serve` accepts one or more configs; each is either a TOML file or a directory, in which case every
-`*.toml` in it is loaded (in sorted order). A dataset whose config is invalid or whose data cannot be read is
+`serve` accepts one or more data files (see [Opening data files](#opening-data-files)), configs or directories, of
+which every config (`*.toml`) is loaded (in sorted order). A dataset whose config is invalid or whose data cannot be read is
 reported (file, field, problem) and skipped, as is a second dataset with an id that is already taken; `serve`
 fails only if no dataset loads.
 
 ```text
-stemview serve CONFIG [CONFIG ...] [--host 127.0.0.1] [--port 9123] [--only ID ...] [--allow-host NAME ...]
+stemview serve CONFIG [CONFIG ...] [--source KEY=VALUE ...] [--host 127.0.0.1] [--port 9123] [--only ID ...] [--allow-host NAME ...]
                [--cache-size GB] [--cache-dir DIR]
                [--detach] [--replace] [--pid-file PATH] [--log-file PATH] [--start-timeout S] [--json]
 stemview stop   [--port 9123 | --pid-file PATH] [--timeout S] [--json]
 stemview status [--port 9123 | --pid-file PATH] [--json]
+stemview init FILE [-o OUT.toml] [--source KEY=VALUE ...] [--force]
 stemview convert-config OLD.toml OUTDIR [--force] [--allow-missing]
 stemview info | schema | dp | layer | virtual | calibrate ...        # headless, JSON output: see below
 stemview --version
@@ -82,6 +85,7 @@ stemview --version
 
 | Option | Default | Meaning |
 |---|---|---|
+| `--source KEY=VALUE` | — | reader option for data files given instead of configs, e.g. `scan=[256,256]` (repeat for several) |
 | `--host` | `127.0.0.1` | listen address; the default only accepts local connections |
 | `--port` | `9123` | listen port |
 | `--only ID ...` | all | load only these dataset ids (put it after the configs) |
@@ -165,6 +169,28 @@ share the disk cache with `serve`. Errors exit with 1 and print `{"ok": false, "
 | Layout | Three columns with draggable dividers (sizes remembered), dark and light theme (`t`), help with every shortcut (`?`), performance panel with live timings (`p`). Other keys: `r` point / ROI mode, `k` k axes, `m` mask, `f` fit both views |
 | Speed | Recently shown DPs are cached in the browser, and the neighbours of a locked pixel or ROI are fetched ahead, so stepping with the arrow keys is immediate; DPs are decoded in a background worker |
 
+## Opening data files
+
+Every command that takes a CONFIG also takes a data file:
+
+| File | How it is recognised | Scan shape |
+|---|---|---|
+| HDF5 / EMD / HyperSpy (`.h5`, `.hdf5`, `.emd`, `.hspy`) | see [HDF5 / EMD files](#hdf5--emd-files-hdf5-reader); name a dataset inside with `scan.h5:/path` | 4D data has it; 3D stacks as below |
+| `.npy` | 4D `(ny, nx, sy, sx)`, or a 3D stack `(frames, sy, sx)` | 4D data has it; 3D stacks as below |
+| EMPAD `.raw` | size is a multiple of 130 × 128 float32 | the `.xml` next to it, or `..._x256_y256.raw` |
+| Merlin `.mib` | header; counting modes U08, U16, U32, one file per scan | the `.hdr` next to it |
+| raw binary | describe it: `--source dtype=<u2 --source sig=[256,256]`, and `offset` / `gap` (bytes before the first frame / between frames) | as below |
+| raw_csr descriptor | `.toml` with `filetype = "raw_csr"` | in the descriptor |
+
+The scan shape of a stack of frames is taken from `--source scan=[ny,nx]`, then from the file, then from its name, else
+a square is assumed. It has to agree with the number of frames: otherwise stemview refuses and lists shapes that would
+fit, because a wrong shape shears the image without looking like an error. The header line says what the shape was taken
+from. `skip_frames` drops frames at the start, `flyback` at the end of every scan row. Pixel sizes stored in HDF5 files
+are used where a config does not set them (marked *from the file*). The detector is shown as stored, without flips.
+
+`stemview init scan.mib -o scan.toml` writes all of this as a config, the place to add a calibration, masks or maps.
+Commented example: [`examples/frames.toml`](examples/frames.toml).
+
 ## Configuration
 
 One dataset per TOML file (format v1). Commented examples: [`examples/scan1.toml`](examples/scan1.toml) (one
@@ -187,7 +213,7 @@ written inline where that makes sense (`centre = [255.5, 256.5]`). Errors name t
 | `schema` | yes | `1` |
 | `id` | no | Dataset id, used in URLs and API routes (default: the file name without `.toml`) |
 | `name` | no | Label in the dataset menu (default: `id`) |
-| `[source]` | yes | `reader` (default `"raw_csr"`; `"hdf5"` for HDF5 / EMD), `poses` (list of reader locations, one per pose: one entry = a single scan; several = poses of the same area that are aligned and summed on the fly). Every other key is an option of the reader, passed to each pose |
+| `[source]` | yes | `reader` (default `"raw_csr"`; `"hdf5"` for HDF5 / EMD; `"frames"` for NPY, EMPAD, MIB, raw binary), `poses` (list of reader locations, one per pose: one entry = a single scan; several = poses of the same area that are aligned and summed on the fly). Every other key is an option of the reader, passed to each pose |
 | `[align]` | no | Omit for a single pose. `scan_shifts`: per pose, integer `[dy, dx]` real-space registration, pose-k scan position = pose-0 scan position − `[dy, dx]` (the shift `np.roll` would apply to pose k to align it with pose 0). `dp_offsets`: per pose, integer `[oy, ox]` offset of the DP centre relative to pose 0, pose-k detector pixel `p` = pose-0 detector pixel `p − [oy, ox]`. Both default to zeros and may be array references. `grid`: `[y0, y1, x0, x1]`, the region shown, in pose-0 scan coordinates (default: the whole pose-0 scan); all maps must have the grid shape `(y1 − y0, x1 − x0)` |
 | `[calib]` | no | `centre`: DP centre `(cy, cx)` in px (default: detector centre). `k_per_px`: detector pixel size (0 = uncalibrated, k in px only) in `k_unit` = `"mrad"` (default) or `"1/nm"`. `ht_kv`: accelerating voltage, converts between mrad and 1/nm with the relativistic electron wavelength (k = θ/λ). `scan_step`, `scan_unit` (default `"nm"`): real-space step |
 | `[correction]` | no | `mask` (bool `(sy, sx)`: pixels to inpaint), `beam_stop` (bool, display only), `mask_idx` (flat indices of the masked pixels in the row order of `W`; default `np.flatnonzero(mask)`), `inpaint` (`scipy.sparse.save_npz` file with the operator `W`, shape `(len(mask_idx), sy·sx)`: `inpainted[mask_idx] = W @ dp`; without it inpainting is off and masked pixels are zeroed in virtual images), `pacbed` (one reference = summed DP in the pose-0 frame; a list = one per pose, each in its own detector frame, inpainted, shifted by `dp_offsets` and summed) |
@@ -254,7 +280,8 @@ search in. Without one, the reader looks for, in this order:
 
 1. an EMD array with 4D `data`: a group with `emd_group_type` = 1 (Berkeley EMD as written by py4DSTEM ≤ 0.13)
    or `"array"` (EMD 1.0 as written by emdfile / py4DSTEM ≥ 0.14, e.g. `/datacube_root/datacube`);
-2. otherwise the single 4D numeric dataset in the file (plain HDF5, HyperSpy `.hspy`, LiberTEM-style files).
+2. otherwise the single 4D numeric dataset in the file (plain HDF5, HyperSpy `.hspy`, LiberTEM-style files);
+3. without 4D data, the single 3D numeric dataset: a stack of frames `(frames, sy, sx)`.
 
 Several candidates (or none) is an error that lists the 4D datasets with shape and dtype.
 
@@ -262,6 +289,7 @@ Several candidates (or none) is an error that lists the 4D datasets with shape a
 |---|---|---|
 | `dataset` | — | internal path, instead of the `:/path` suffix |
 | `axes` | from the file | on-disk axis order (scan rows/cols `ny nx`, detector rows/cols `sy sx`), any permutation, e.g. `"sy sx ny nx"` or `"nx ny sx sy"` (column-major writers). Without it, EMD dim names (`R_x`/`Rx` vs `Q_x`/`Qx`/`k_x`) decide whether scan or detector axes come first; a file without such names is read as `"ny nx sy sx"` |
+| `scan`, `skip_frames`, `flyback` | — | 3D stacks only: scan shape `[ny, nx]`, frames dropped at the start / after every scan row ([rules](#opening-data-files)) |
 | `chunk_mb` | `256` | memory budget per read in MiB (the raw tile plus its float32 copy for virtual images) |
 | `mmap` | `true` | map uncompressed, unchunked data directly instead of reading it through HDF5 (10–60× faster); `false` for disks where memory mapping is slow, e.g. a spinning disk under Windows |
 | `swmr` | `false` | open in SWMR read mode (a file that a SWMR writer is still appending to; the shape is read once) |
@@ -269,7 +297,8 @@ Several candidates (or none) is an error that lists the 4D datasets with shape a
 `reader.metadata` carries the layout (`format`, `dataset`, `axes`, `chunks`, `compression`) and whatever
 calibration the file holds: per-axis `dims` (`name`, `units`, `origin`, `step`) from EMD dim vectors or HyperSpy
 `axis-i` groups, and the scalar entries of a py4DSTEM `Calibration` (`Q_pixel_size`, `Q_pixel_units`,
-`R_pixel_size`, …) under `calibration`.
+`R_pixel_size`, …) under `calibration`. Its `calib` entry (pixel sizes in config units) is what a dataset uses where
+its config says nothing.
 
 Performance: uncompressed, unchunked data in the default axis order is memory-mapped and goes straight through
 parallel kernels; it is the fastest layout, and the only HDF5 layout with live previews. Everything else is read in tiles that respect `chunk_mb` and, for chunked datasets, the chunk grid along
@@ -320,7 +349,7 @@ locks, set `HDF5_USE_FILE_LOCKING=FALSE`.
 | `src/stemview/headless.py`, `render.py` | data access without a server (for scripts and AI agents); PNG output |
 | `src/stemview/daemon.py` | background servers: `serve --detach`, `stop`, `status` (pid and log files) |
 | `src/stemview/config.py` | config format v1 (pydantic models, array references), legacy conversion |
-| `src/stemview/readers/` | `Reader` protocol and registry; `raw_csr.py`, `hdf5.py`, `frames.py` (dense frames in flat files); `testing.py` (conformance check) |
+| `src/stemview/readers/` | `Reader` protocol and registry; `raw_csr.py`, `hdf5.py`, `frames.py` (dense frames in flat files), `formats.py` (their layouts, scan shape); `testing.py` (conformance check) |
 | `src/stemview/core/` | `kernels.py` (every numba kernel), `stack.py` (multi-pose alignment), `correction.py` (mask / inpainting), `calibration.py` (centre, k units, electron wavelength), `cache.py` (virtual-image disk cache) |
 | `src/stemview/data.py` | `Dataset`: readers + stack + correction + calibration + layers |
 | `src/stemview/overview.py` | the first look: mean pattern, bright-field disk fit, detectors made from it |
@@ -352,8 +381,8 @@ stemview is pre-1.0: the config format, CLI and HTTP/WebSocket protocol may stil
 
 Done:
 
-- pluggable readers through the `stemview.readers` entry points: `raw_csr` and `hdf5` (HDF5 / EMD), both
-  selectable in dataset configs;
+- pluggable readers through the `stemview.readers` entry points: `raw_csr`, `hdf5` (HDF5 / EMD) and `frames` (NPY,
+  EMPAD, MIB, raw binary); data files open without a config;
 - server core split into reader / multi-pose stack / detector correction / calibration, one-file-per-dataset
   config format (v1) with `convert-config` for old configs, any detector size, virtual-image disk cache;
 - desktop shell (Tauri, see above);

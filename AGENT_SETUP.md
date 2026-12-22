@@ -59,15 +59,27 @@ If the user did not say where the data is, ask. Then look (do not read whole fil
 | You find | Reader | Pose location for the config |
 |---|---|---|
 | `*.h5`, `*.hdf5`, `*.emd`, `*.hspy` | `hdf5` | the file, or `file.h5:/internal/path` |
+| `*.npy`, EMPAD `*.raw`, Merlin `*.mib` (keep the `.xml` / `.hdr` next to it) | `frames` | the file |
+| another raw binary file whose layout the user knows | `frames` | the file, with `dtype`, `sig`, `offset`, `gap` |
 | a TOML with `[params] filetype = "raw_csr"` next to binary files | `raw_csr` | that TOML |
 | a TOML with `schema = 1` | it already is a stemview config | go to step 5 |
 | a TOML with `[[dataset]]` tables | legacy stemview config | `stemview convert-config OLD.toml configs/`, then step 5 |
-| anything else (`.mib`, `.dm4`, `.raw`, `.tpx3`, ...) | not supported | stop and tell the user it has to be converted to HDF5 or raw_csr first |
+| anything else (`.dm4`, `.blo`, `.tpx3`, MIB raw mode, ...) | not supported | stop and tell the user it has to be converted to HDF5 or raw_csr first |
 
 Several acquisitions of the *same* area (a tilt series to be aligned and summed) go into one config as several
 poses and need `[align]` values from the user. Unrelated scans get one config file each.
 
 ## 4. Write the config
+
+For one data file, let stemview write it, then check and complete it:
+
+```bash
+stemview init /data/scan.mib -o configs/scan.toml          # reader options: --source scan=[256,256] --source flyback=1
+```
+
+The JSON shows the scan shape and what it was taken from (`dataset.scan_from`). `assumed square` is a guess: ask the
+user. If the number of frames does not fit, the error lists possible shapes; do not pick one without the user. To just
+look at a file, no config is needed: `stemview serve /data/scan.mib`. By hand:
 
 One TOML file per dataset, in a new directory (e.g. `configs/` next to the data or in the working directory).
 The file name without `.toml` is the dataset id (keep it to letters, digits, `-`, `_`). **Paths are relative to
