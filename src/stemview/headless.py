@@ -1,13 +1,13 @@
 """Headless access for scripts and AI agents: what the browser client shows, without a server or a browser.
 
-    from stemview.headless import open_dataset, dp, layer, virtual, save
+    from stemview.headless import open_dataset, dp, layer, virtual, calibrate, save
     ds = open_dataset("configs/scan1.toml")
     img, info = dp(ds, y=50, x=500)                         # (sy, sx) float32 + JSON-ready description
     vimg, info = virtual(ds, [{"kind": "ring", "r0": 40, "r1": 90}])
     save("adf.png", vimg[0])                                # or .npy for the values
 
 Every `info` is plain JSON (no NaN, no numpy types). The command line (`stemview info | schema | dp | layer |
-virtual`, see cli.py) prints it. Problems raise ConfigError with a one-line message.
+virtual | calibrate`, see cli.py) prints it. Problems raise ConfigError with a one-line message.
 """
 from __future__ import annotations
 
@@ -130,11 +130,25 @@ def layer(ds: Dataset, lid: str):
     return a, jsonable(dict(dataset=ds.id, kind="layer", layer=ds.layers[lid].info(lid), stats=stats(a)))
 
 
+def calibrate(ds: Dataset):
+    """The mean pattern and what it says about the detector: ((sy, sx) float32, info). `info["fit"]` is the
+    bright-field disk (centre, radius in px) or the reason why there is none, `info["detectors"]` the presets made
+    from it, `info["frames"]` [used, in the scan] (null: the pattern comes from the config). Changes nothing."""
+    t0 = time.perf_counter()
+    ov = ds.overview()
+    return ov.pattern, jsonable(dict(dataset=ds.id, kind="calibrate", frames=ov.frames, fit=ov.fit,
+                                     detectors=ov.detectors, calib=ds.meta()["calib"],
+                                     centre_configured=ds.cfg.calib.centre is not None, stats=stats(ov.pattern),
+                                     seconds=round(time.perf_counter() - t0, 3)))
+
+
 def virtual(ds: Dataset, dets: list[dict], inpaint: bool = True, cache=None):
     """Virtual images of 1 to 8 detectors in one pass over the data: ((K, ny, nx) float32, info). Detectors as in
-    the protocol ({"kind": "ring", "r0": 40, "r1": 90}, ...) or a plugin preset's name (`info` lists them under
-    "detectors" in the dataset meta). `cache`: a core.VirtualCache shared with `serve`, or None."""
+    the protocol ({"kind": "ring", "r0": 40, "r1": 90}, ...) or a preset's name: a plugin's (`info` lists them under
+    "detectors" in the dataset meta) or one of `calibrate` (BF, ABF, ADF, HAADF, total). `cache`: a core.VirtualCache shared with `serve`, or None."""
     presets = {d["name"]: d["det"] for d in ds.meta()["detectors"]}
+    if any(isinstance(d, str) and d not in presets for d in dets):
+        presets = {d["name"]: d["det"] for d in ds.overview().detectors} | presets
     if not 1 <= len(dets) <= MAX_DETECTORS:
         raise ConfigError(f"give 1 to {MAX_DETECTORS} detectors, got {len(dets)}")
     try:

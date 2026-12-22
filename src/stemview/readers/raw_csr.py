@@ -83,6 +83,7 @@ class RawCSRReader:
         self.ptr = ptr
         self.idx = _memmap(*arrays["indices"])
         self.val = _memmap(*arrays["data"])
+        self.nbytes = self.idx.nbytes + self.val.nbytes
         self._kidx = _kernel_dtype(self.idx.dtype, "indices", src)
         self._kval = _kernel_dtype(self.val.dtype, "data", src)
         self._convert = self._kidx != self.idx.dtype or self._kval != self.val.dtype

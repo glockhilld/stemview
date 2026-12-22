@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
 
 import numpy as np
 import scipy.sparse as sp
@@ -20,6 +21,7 @@ from .core import Calibration, Correction, Stack
 from .core.cache import data_fingerprint
 from .layers import Layer
 from .overlay import kv, merge, result
+from .overview import Overview, make_overview
 from .plugins import PluginContext, plugin_class
 from .protocol import jsonable
 from .readers import open_reader
@@ -87,6 +89,7 @@ class Dataset:
             if arr.shape != self.shape:
                 log.warning("%s: shape %s, the grid is %s", where(f"layer[{i}].array"), arr.shape, self.shape)
             self.layers[lc.id] = Layer(lc.name, lc.group, (lambda a=arr: a), lc.cmap, lc.symmetric, lc.unit)
+        self._overview, self._overview_lock = None, threading.Lock()
         self.fingerprint = data_fingerprint(cfg.source.reader, cfg.source.poses, cfg.source.options, readers)
 
     def _plugins(self, cfg) -> list:
@@ -145,6 +148,14 @@ class Dataset:
             return self.stack.aligned_sum(imgs).astype(np.float32)
         return self.correction.inpaint(np.array(imgs[0], np.float64).ravel()).reshape(self.sig_shape) \
             .astype(np.float32)
+
+    def overview(self) -> Overview:
+        """Mean pattern, bright-field disk and detector presets (overview.py). Reads data the first time, so it is
+        neither part of the constructor nor of meta(); concurrent callers wait for the same result."""
+        with self._overview_lock:
+            if self._overview is None:
+                self._overview = make_overview(self)
+            return self._overview
 
     # ------------------------------------------------------------------ shapes, calibration, correction
     shape = property(lambda self: self.stack.shape)          # grid (ny, nx)
