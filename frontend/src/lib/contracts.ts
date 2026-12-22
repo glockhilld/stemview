@@ -3,7 +3,7 @@
 
 import type {
   DatasetMeta, Detector, DpHeader, ErrorHeader, HelloHeader, Key, KUnit, LayerInfo, Prim, Rect, ServerInfo,
-  Calib, VirtualHeader,
+  Calib, DetectorPreset, DiskFit, KeptHeader, VirtualHeader,
 } from "./protocol";
 
 // =================================================================== data layer (lib/*.ts, "data" agent)
@@ -32,12 +32,20 @@ export interface HistogramModule {
 /** A decoded REST layer image (lib/api.ts). */
 export interface LayerImage { data: Float32Array; width: number; height: number; range: [number, number]; hist: Histogram }
 
+/** The mean pattern, the mask codes, and what the server made of them. */
+export interface DetectorInfo {
+  pacbed: Float32Array; mask: Uint8Array; hist: Histogram;
+  frames: [number, number] | null;              // summed frames, frames in the scan; null: from the config
+  fit: DiskFit;
+  detectors: DetectorPreset[];                  // presets: BF, ABF, ADF, HAADF (from the disk), total
+}
+
 /** lib/api.ts — REST under API; errors throw Error with the HTTP status and body. */
 export interface ApiModule {
   fetchInfo(): Promise<ServerInfo>;
   fetchDatasets(): Promise<DatasetMeta[]>;
   fetchLayer(ds: string, layer: string, signal?: AbortSignal): Promise<LayerImage>;
-  fetchDetector(ds: string, sig: [number, number], signal?: AbortSignal): Promise<{ pacbed: Float32Array; mask: Uint8Array; hist: Histogram }>;
+  fetchDetector(ds: string, sig: [number, number], signal?: AbortSignal): Promise<DetectorInfo>;
   fetchOverlay(ds: string, signal?: AbortSignal): Promise<Prim[]>;
 }
 
@@ -59,7 +67,8 @@ export interface DpQuery { rect: Rect; poses: number[] | null; inpaint: boolean 
 export interface SocketHandlers {
   status(s: SocketStatus): void;
   dp(f: DpFrame): void;                         // only the answer to the latest requestDp (or a cache hit)
-  virtual(f: VirtualFrame): void;               // only frames of the latest requestVirtual
+  virtual(f: VirtualFrame): void;               // only frames of the latest requestVirtual / requestPreview
+  kept(h: KeptHeader): void;                    // answer to keep()
   error(e: ErrorHeader): void;
 }
 
@@ -75,8 +84,14 @@ export interface DatasetSocket {
   /** Low priority: fetched into the cache only while no requestDp is pending or in flight. Replaces the
    *  previous prefetch list. */
   prefetch(qs: DpQuery[]): void;
-  /** Starts a virtual-image job (1-8 detectors); returns its rid. A new job cancels the running one. */
+  /** Starts a virtual-image job (1-8 detectors); returns its rid. A new job cancels the running one. No layer is
+   *  made of the result until keep(). */
   requestVirtual(dets: Detector[], inpaint: boolean): number;
+  /** A coarse image for a detector being dragged: one in flight, the newest waits (those between are skipped). */
+  requestPreview(dets: Detector[], inpaint: boolean): number;
+  /** Makes the finished virtual image a session layer (answer: handlers.kept) / removes such a layer. */
+  keep(): void;
+  drop(layer: string): void;
   cancelVirtual(): void;
   clearCache(): void;
   close(): void;                                // detaches handlers first: no callbacks after close()
@@ -106,6 +121,7 @@ export type Metric =
   | "dp.server"          // DpHeader.ms
   | "dp.network"         // round trip minus server minus client
   | "display.update"     // contrast / colormap change -> frame drawn
+  | "virtual.live"       // detector dragged -> its preview on screen
   | "layer.switch"       // layer selected (cached) -> on screen
   | "frame";             // interval between drawn frames while zooming / panning
 export interface MetricStats { last: number; p50: number; p95: number; n: number }

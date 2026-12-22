@@ -4,7 +4,8 @@
 
 import type { Metric, MetricStats, PerfModule } from "./contracts";
 
-export const METRICS: readonly Metric[] = ["dp.client", "dp.server", "dp.network", "display.update", "layer.switch", "frame"];
+export const METRICS: readonly Metric[] = ["dp.client", "dp.server", "dp.network", "display.update", "virtual.live",
+  "layer.switch", "frame"];
 export const WINDOW = 200;
 export const NOTIFY_MS = 250;
 

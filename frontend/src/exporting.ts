@@ -2,7 +2,7 @@
 // the metadata stored in the PNG. The pixel work is in lib/export.ts.
 import type { Display, ImageData2D } from "./lib/contracts";
 import { type Crop, safeName } from "./lib/export";
-import type { Viewer } from "./state.svelte";
+import { VIRTUAL_LIVE, type Viewer } from "./state.svelte";
 
 export type ExportTarget = "map" | "dp";
 
@@ -24,19 +24,19 @@ export function exportSubject(v: Viewer, target: ExportTarget, crop: Crop | null
                    client: "stemview web client" };
   if (target === "map") {
     const img = v.mapImage, lid = v.mapLayer;
-    if (!img || !lid) return null;
-    const meta = v.layerMeta, d = v.mapDisplay;
+    if (!img || !lid || (lid === VIRTUAL_LIVE && v.live?.state !== "exact")) return null;    // no previews
+    const d = v.mapDisplay;
     return {
       image: img, display: d, unit: v.mapUnit,
       name: safeName(`${ds.id}_${lid.startsWith("__") ? "virtual" : lid}${cropText(crop)}`),
-      meta: { ...common, kind: "map", layer: lid, layer_name: meta?.name ?? lid, unit: v.mapUnit,
+      meta: { ...common, kind: "map", layer: lid, layer_name: v.mapName, unit: v.mapUnit,
               display: { ...d }, grid: ds.grid, scan_step: ds.calib.scan_step || null, scan_unit: ds.calib.scan_unit },
     };
   }
   const dp = v.dp;
   if (!dp) return null;
   const h = dp.hdr, d = v.dpDisplay, c = ds.calib;
-  let what = "pacbed", src: Record<string, unknown> = { source: "PACBED (whole scan)" };
+  let what = "pacbed", src: Record<string, unknown> = { source: v.pacbedName };
   if (h) {
     const one = h.y1 - h.y0 === 1 && h.x1 - h.x0 === 1, g = ds.grid;
     what = one ? `dp_y${h.y0}_x${h.x0}` : `dp_y${h.y0}-${h.y1 - 1}_x${h.x0}-${h.x1 - 1}`;

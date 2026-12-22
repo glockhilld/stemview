@@ -37,18 +37,33 @@ export function decodeFrame(buf: ArrayBuffer, sig?: [number, number], opts: Deco
   switch (hdr.op) {
     case "dp": return decodeDp(buf, hdr, offset, payload, sig);
     case "virtual": {
-      const [ny, nx] = hdr.shape, n = ny * nx, k = hdr.k;
+      const [ny, nx] = hdr.shape, k = hdr.k, step = hdr.step ?? 1;
+      const h = Math.ceil(ny / step), w = Math.ceil(nx / step), n = h * w;
       if (payload !== 4 * n * k) throw new Error(`virtual frame: payload of ${payload} bytes, expected ${4 * n * k}`);
       const images: Float32Array[] = [];
-      for (let j = 0; j < k; j++) images.push(new Float32Array(buf, offset + 4 * n * j, n));
+      for (let j = 0; j < k; j++) {
+        const im = new Float32Array(buf, offset + 4 * n * j, n);
+        images.push(step > 1 ? enlarge(im, w, step, ny, nx) : im);
+      }
       const out: DecodedVirtual = { hdr, images };
-      if (hdr.final && opts.virtualHists !== false) out.hists = images.map((im) => histogram(im));
+      if (hdr.final && !hdr.preview && opts.virtualHists !== false) out.hists = images.map((im) => histogram(im));
       return out;
     }
-    case "hello": return { hdr };
+    case "hello": case "kept": case "dropped": return { hdr } as Decoded;
     case "error": return { hdr };
     default: throw new Error(`unknown frame op ${JSON.stringify((hdr as { op: unknown }).op)}`);
   }
+}
+
+/** A coarse image (every step-th pixel, w wide) repeated to the full ny x nx grid, so pixels stay scan positions. */
+function enlarge(im: Float32Array, w: number, step: number, ny: number, nx: number): Float32Array {
+  const out = new Float32Array(ny * nx);
+  for (let y = 0; y < ny; y++) {
+    const from = Math.floor(y / step) * w, to = y * nx;
+    if (y % step) out.copyWithin(to, to - nx, to);
+    else for (let x = 0; x < nx; x++) out[to + x] = im[from + ((x / step) | 0)];
+  }
+  return out;
 }
 
 function decodeDp(buf: ArrayBuffer, hdr: DpHeader, offset: number, payload: number,

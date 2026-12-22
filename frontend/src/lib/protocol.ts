@@ -59,7 +59,13 @@ export interface DatasetMeta {
   overlay_groups: OverlayGroup[];
   detectors: DetectorPreset[];
   plugins: { id: string; type: string }[];
+  preview: boolean;                          // virtual requests with `preview` are answered (live while dragging)
 }
+
+/** Bright-field disk fitted to the mean pattern (/detector, header X-Fit), or why there is none. */
+export type DiskFit =
+  | { ok: true; centre: [number, number]; radius: number }
+  | { ok: false; reason: string };
 
 interface PrimBase { group: string; style: Style; key?: Key; cy: number | null; cx: number | null }
 export interface CirclePrim extends PrimBase { kind: "circle"; r: number | null; dash: boolean }
@@ -111,6 +117,8 @@ export interface VirtualRequest {
   det?: Detector;
   dets?: Detector[];
   inpaint: boolean;
+  preview?: boolean;                         // a coarse grid, fast enough to follow a drag
+  keep?: boolean;                            // false: no session layer (default: one per image)
 }
 
 export interface DpHeader extends Rect {
@@ -138,10 +146,16 @@ export interface VirtualHeader {
   layers?: string[];
   names?: string[];
   seconds?: number;
+  preview?: boolean;
+  step?: number;                             // preview: every step-th row and column, ceil(n / step) values each
 }
+
+/** Answer to {"op": "keep"}: the last finished virtual images are session layers now. */
+export interface KeptHeader { op: "kept"; rid: number; layers: string[]; names: string[] }
+export interface DroppedHeader { op: "dropped"; rid: number; layer: string }
 
 export interface HelloHeader { op: "hello"; protocol: number; version: string; accept?: string[] }
 /** DP value types this client decodes besides f4 (announced in hello). */
 export const DP_ACCEPT = ["u2"];
 export interface ErrorHeader { op: "error"; rid: number | null; message: string }
-export type ServerHeader = DpHeader | VirtualHeader | HelloHeader | ErrorHeader;
+export type ServerHeader = DpHeader | VirtualHeader | HelloHeader | ErrorHeader | KeptHeader | DroppedHeader;

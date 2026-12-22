@@ -10,10 +10,10 @@
 
 import { flushSync } from "svelte";
 import type {
-  Display, DpFrame, DpQuery, Histogram, ImageData2D, LayerImage, PointerPos, Scale, SocketHandlers, SocketStatus,
+  DetectorInfo, Display, DpFrame, DpQuery, Histogram, ImageData2D, LayerImage, PointerPos, Scale, SocketHandlers, SocketStatus,
   VirtualFrame, ViewHash, ViewInfo,
 } from "./lib/contracts";
-import type { DatasetMeta, Detector, DetectorPreset, DpHeader, ErrorHeader, Key, KUnit, LayerInfo, Prim, Rect, Table } from "./lib/protocol";
+import type { DatasetMeta, Detector, DetectorPreset, DpHeader, ErrorHeader, KeptHeader, Key, KUnit, LayerInfo, Prim, Rect, Table } from "./lib/protocol";
 import type { DrawStats } from "./lib/gl/renderer";
 import type { PillState } from "./lib/ui/StatusPill.svelte";
 import { keyAt, sameKey, withDetectorDefaults } from "./lib/overlay/draw";
@@ -29,7 +29,10 @@ export interface SocketLike {
   prefetch(qs: DpQuery[]): void;
   cancelDp(): void;
   requestVirtual(dets: Detector[], inpaint: boolean): number;
+  requestPreview(dets: Detector[], inpaint: boolean): number;
   cancelVirtual(): void;
+  keep(): void;
+  drop(layer: string): void;
   close(): void;
 }
 
@@ -37,8 +40,7 @@ export interface SocketLike {
 export interface Deps {
   fetchDatasets(): Promise<DatasetMeta[]>;
   fetchLayer(ds: string, layer: string, signal?: AbortSignal): Promise<LayerImage>;
-  fetchDetector(ds: string, sig: [number, number], signal?: AbortSignal):
-    Promise<{ pacbed: Float32Array; mask: Uint8Array; hist: Histogram }>;
+  fetchDetector(ds: string, sig: [number, number], signal?: AbortSignal): Promise<DetectorInfo>;
   fetchOverlay(ds: string, signal?: AbortSignal): Promise<Prim[]>;
   createSocket(ds: DatasetMeta, h: SocketHandlers): SocketLike;
   readHash(): ViewHash;
@@ -61,7 +63,7 @@ export interface LayerDisp { cmap: string; vmin: number; vmax: number }
 export interface ShownDp { image: ImageData2D; hist: Histogram; hdr: DpHeader | null }
 interface Pix { y: number; x: number }
 
-export const VIRTUAL_LIVE = "__virtual";        // layer id of a virtual image being computed
+export const VIRTUAL_LIVE = "__virtual";        // layer id of the current detector's virtual image (not kept yet)
 const VIRTUAL_GROUP = "virtual";
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
@@ -150,7 +152,13 @@ export class Viewer {
   // virtual detector
   tool = $state<Tool>("none");
   det = $state.raw<Detector | null>(null);
-  virt = $state.raw<{ rid: number; prev: string | null; shown: boolean } | null>(null);
+  /** The job being computed. `shown`: its image was shown (it is not again once the user picked another map);
+   *  `over`: rows not computed yet keep the pixels of the preview shown before. */
+  virt = $state.raw<{ rid: number; preview: boolean; shown: boolean; over: boolean } | null>(null);
+  /** What the map VIRTUAL_LIVE holds: a coarse preview, an image being computed, or the finished one. */
+  live = $state.raw<{ name: string; state: "preview" | "partial" | "exact" } | null>(null);
+  /** What the server made of the mean pattern: frames summed, bright-field disk, detector presets. */
+  auto = $state.raw<Pick<DetectorInfo, "frames" | "fit" | "detectors"> | null>(null);
   vdProg = $state("");
   vdProgress = $state<number | null>(null);
 
@@ -167,7 +175,10 @@ export class Viewer {
   private kPref: string | null = null;
   private hoverRS: Pix | null = null;
   private roiMove = false;
-  private vdDrag: { r?: number; p?: PointerPos } | null = null;
+  private vdDrag: { r?: number; p?: PointerPos; moved?: boolean } | null = null;
+  private livePrev: string | null = null;            // layer shown before the live image
+  private keeping: { image: MapImage; disp: LayerDisp } | null = null;
+  private previewT = new Map<number, number>();      // rid -> performance.now() of the drag event
   private hoverT = 0;                                // performance.now() of the hover that issued the request
   private reqLag = 0;                                // hover -> requestDp (ms) of the latest request
   private lastFrame: Record<ViewId, number> = { map: 0, dp: 0 };
@@ -181,7 +192,7 @@ export class Viewer {
   sig = $derived<[number, number]>(this.ds?.sig ?? [0, 0]);
   units = $derived<KUnit[]>(this.ds ? availableUnits(this.ds.calib) : ["px"]);
   k = $derived(this.ds ? resolveK(this.ds.calib, this.kUnit) : { f: 1, u: "px" as KUnit, d: 1 });
-  presets = $derived<DetectorPreset[]>(this.ds?.detectors ?? []);
+  presets = $derived<DetectorPreset[]>([...(this.ds?.detectors ?? []), ...(this.auto?.detectors ?? [])]);
   preset = $derived<DetectorPreset | null>(this.tool.startsWith("preset:") ? this.presets[+this.tool.slice(7)] ?? null : null);
 
   /** Static primitives + those of the shown DP's result. */
@@ -200,6 +211,12 @@ export class Viewer {
 
   /** Metadata of the shown layer (mapLayer): readout, colorbar and display controls follow what is drawn. */
   layerMeta = $derived<LayerInfo | undefined>(this.layerList.find((l) => l.id === this.mapLayer));
+  mapName = $derived(this.mapLayer === VIRTUAL_LIVE ? this.live?.name ?? "virtual image" : this.layerMeta?.name ?? this.mapLayer ?? "");
+  /** The mean pattern: the whole scan, or how much of it. */
+  pacbedName = $derived.by(() => {
+    const f = this.auto?.frames;
+    return f && f[0] < f[1] ? `mean DP (${f[0]} of ${f[1]} frames)` : "PACBED (whole scan)";
+  });
   mapUnit = $derived(this.mapLayer === VIRTUAL_LIVE ? "counts" : this.layerMeta?.unit ?? "");
 
   dsSummary = $derived.by(() => {
@@ -215,7 +232,7 @@ export class Viewer {
     const n = this.ds?.n_poses ?? 1;
     const out = [{ value: "all", label: n > 1 ? `sum of ${n} poses (aligned)` : "frame" }];
     if (n > 1) for (let k = 0; k < n; k++) out.push({ value: `p${k}`, label: `pose ${k} only` });
-    out.push({ value: "pacbed", label: "PACBED (whole scan)" });
+    out.push({ value: "pacbed", label: this.pacbedName });
     return out;
   });
 
@@ -240,8 +257,8 @@ export class Viewer {
     return parts.join(" · ");
   });
 
-  /** Short job status for the toolbar ("42 %", "done", "failed", "cancelled"); the full text is in vdLine. */
-  vdBadge = $derived(this.virt ? (this.vdProgress != null && this.vdProg !== "starting…" ? `${this.vdProgress} %` : "starting…")
+  /** Short job status for the toolbar ("42 %", "live", "done", "failed", "cancelled"); the full text is in vdLine. */
+  vdBadge = $derived(this.virt?.preview || this.live?.state === "preview" && !this.virt ? "live" : this.virt ? (this.vdProgress != null && this.vdProg !== "starting…" ? `${this.vdProgress} %` : "starting…")
     : this.vdProg.startsWith("done") ? "done" : this.vdProg.split(":")[0]);
 
   /** Info panel position lines (M2 renderInfo). */
@@ -249,7 +266,10 @@ export class Viewer {
     const dp = this.info;
     if (!dp) return { where: "hover the map", detail: "", merged: false };
     const hdr = dp.hdr;
-    if (!hdr) return { where: "PACBED (whole scan)", detail: "", merged: false };
+    const fit = this.auto?.fit;
+    if (!hdr) return { where: this.pacbedName, merged: false, detail: !fit ? "" : fit.ok
+      ? `bright-field disk: r ${fit.radius.toFixed(1)} px at (${fit.centre.map((c) => c.toFixed(1)).join(", ")})`
+      : `no bright-field disk: ${fit.reason}` };
     const g = this.ds?.grid ?? [0, 0, 0, 0], a = area(hdr);
     const where = a === 1 ? `grid (y ${hdr.y0}, x ${hdr.x0}) · pose0 scan (${hdr.y0 + g[0]}, ${hdr.x0 + g[2]})`
       : `ROI y ${hdr.y0}–${hdr.y1 - 1}, x ${hdr.x0}–${hdr.x1 - 1} (${a} px)`;
@@ -297,6 +317,7 @@ export class Viewer {
     this.layerId = null;
     this.mapImage = null;
     this.mapLayer = null;
+    if (!ds.layers.length) this.showBlank();
     this.disp = {};
     this.loadingLayer = null;
     this.sel = null;
@@ -313,7 +334,9 @@ export class Viewer {
     this.staticPrims = [];
     this.hoverKey = null;
     this.error = null;
-    this.virt = null;
+    this.virt = this.live = this.auto = null;
+    this.livePrev = this.keeping = null;
+    this.previewT.clear();
     this.vdProg = "";
     this.vdProgress = null;
     this.vdDrag = null;
@@ -328,6 +351,7 @@ export class Viewer {
       status: (s) => { if (gen === this.gen) { this.status = s; this.error = null; } },   // a reconnect clears errors
       dp: (f) => { if (gen === this.gen) this.onDp(f); },
       virtual: (f) => { if (gen === this.gen) this.onVirtual(f); },
+      kept: (h) => { if (gen === this.gen) this.onKept(h); },
       error: (e) => { if (gen === this.gen) this.onError(e); },
     });
 
@@ -347,7 +371,10 @@ export class Viewer {
         if (gen !== this.gen) return;
         this.mask = d.mask;
         this.pacbed = { image: { data: d.pacbed, width: ds.sig[1], height: ds.sig[0] }, hist: d.hist, hdr: null };
+        this.auto = { frames: d.frames, fit: d.fit, detectors: d.detectors };
         if (!this.dp || !this.dp.hdr || this.dpSource === "pacbed") this.showPacbed();
+        // a dataset without maps gets one: the bright-field image, or the total intensity
+        if (!this.layerList.length && this.tool === "none" && !this.live && d.detectors.length) this.setTool(`preset:${ds.detectors.length}`);
       },
       (e) => { if (gen === this.gen && !isAbort(e)) this.fail("detector", e); });
     const overlay = this.deps.fetchOverlay(ds.id, signal).then(
@@ -380,6 +407,32 @@ export class Viewer {
       (e) => { inflight.delete(lid); throw e; });
     inflight.set(lid, p);
     return p;
+  }
+
+  /** No map: an empty one of the scan's shape, so that hovering shows diffraction patterns at once. */
+  private showBlank(): void {
+    const [height, width] = this.ds!.shape;
+    this.layerId = this.mapLayer = null;
+    this.mapImage = { data: new Float32Array(height * width), width, height, range: [0, 1] };
+  }
+
+  /** Removes a kept virtual image, here and on the server. */
+  dropLayer(lid: string): void {
+    const at = this.ds?.layers.findIndex((l) => l.id === lid) ?? -1;
+    if (at < 0 || this.ds!.layers[at].group !== VIRTUAL_GROUP) return;
+    this.socket?.drop(lid);
+    this.ds!.layers.splice(at, 1);
+    this.layerList = this.layerList.filter((l) => l.id !== lid);
+    this.layers.delete(lid);
+    delete this.disp[lid];
+    if (this.layerId === lid || this.mapLayer === lid) this.showOther(null);
+  }
+
+  /** The map shown is gone: `prev` if it still exists, else the first one, else the empty map. */
+  private showOther(prev: string | null): void {
+    const back = prev && this.layerList.some((l) => l.id === prev) ? prev : this.layerList[0]?.id;
+    this.showBlank();
+    if (back) void this.selectLayer(back);
   }
 
   /** Shows a layer (fetched once per dataset); `layer.switch` is recorded for cached layers. */
@@ -514,9 +567,8 @@ export class Viewer {
     if (!p.inside || !L || !this.ds) { this.rsReadout = ""; return; }
     if (this.fixedRoi && !this.locked) this.setSel(this.roiAt(q));
     const v = L.data[q.y * L.width + q.x], g = this.ds.grid;
-    const name = this.mapLayer === VIRTUAL_LIVE ? "virtual image" : this.layerMeta?.name ?? this.mapLayer ?? "";
-    this.rsReadout = `(y ${q.y}, x ${q.x})  pose0 scan (${q.y + g[0]}, ${q.x + g[2]})   ${name}: ${fmt(v)}` +
-      (this.mapUnit ? ` ${this.mapUnit}` : "");
+    this.rsReadout = `(y ${q.y}, x ${q.x})  pose0 scan (${q.y + g[0]}, ${q.x + g[2]})` +
+      (this.mapLayer ? `   ${this.mapName}: ${fmt(v)}` + (this.mapUnit ? ` ${this.mapUnit}` : "") : "");
     if (this.mode === "point" && !this.locked) this.setSel({ y0: q.y, x0: q.x, y1: q.y + 1, x1: q.x + 1 });
   }
 
@@ -610,6 +662,7 @@ export class Viewer {
   setInpaint(on: boolean): void {
     this.inpaint = on;
     this.requestDP();
+    if (this.live) this.compute();
   }
 
   private onDp(f: DpFrame): void {
@@ -678,16 +731,18 @@ export class Viewer {
 
   // ================================================================ virtual detector
 
+  /** Picks a detector; one that is complete at once (ring default, preset) is computed right away. */
   setTool(t: Tool): void {
     this.tool = t;
     this.vdDrag = null;
-    const preset = t.startsWith("preset:") ? this.ds?.detectors?.[+t.slice(7)] : null;
+    const preset = t.startsWith("preset:") ? this.presets[+t.slice(7)] : null;
     if (t === "none" || !this.ds) this.det = null;
     else if (preset) this.det = withDetectorDefaults(preset.det, this.centre);
     else if (t === "ring") {                               // default ring 80-110 px on a 512 detector, scaled
       const m = Math.min(this.sig[0], this.sig[1]), [cy, cx] = this.centre;
       this.det = { kind: "ring", cy, cx, r0: Math.round((m * 5) / 32), r1: Math.round((m * 55) / 256) };
     } else this.det = null;
+    this.compute();
   }
 
   presetText(i: number): string {
@@ -718,21 +773,69 @@ export class Viewer {
         x0: Math.round(Math.min(p.x, d.p.x)), x1: Math.round(Math.max(p.x, d.p.x)),
       };
     }
+    d.moved = true;
+    this.preview();
   }
 
+  /** The end of a drag (p) or of a click (null: nothing changed): the exact image follows the last preview. */
   vdUp(p: PointerPos | null): void {
     if (p) this.vdMove(p);
+    const moved = this.vdDrag?.moved;
     this.vdDrag = null;
+    if (moved) this.compute();
   }
 
-  /** Starts a virtual image of the drawn detector (a new job cancels the running one). */
+  /** Computes the virtual image of the detector (a new job cancels the running one). */
   compute(): void {
     if (!this.det || !this.socket) return;
-    const prev = this.virt?.prev ?? (this.layerId === VIRTUAL_LIVE ? null : this.layerId);
-    const rid = this.socket.requestVirtual([this.det], this.inpaint);
-    this.virt = { rid, prev, shown: this.layerId === VIRTUAL_LIVE };
+    const over = this.live?.state === "preview";
+    this.startVirtual(this.socket.requestVirtual([this.det], this.inpaint), false, over);
     this.vdProg = "starting…";
     this.vdProgress = 0;
+  }
+
+  /** A coarse image of a detector being dragged, if the data can deliver it. */
+  private preview(): void {
+    if (!this.det || !this.socket || !this.ds?.preview) return;
+    const rid = this.socket.requestPreview([this.det], this.inpaint);
+    this.previewT.set(rid, performance.now());
+    this.startVirtual(rid, true, false);
+    this.vdProg = "";
+    this.vdProgress = null;
+  }
+
+  private startVirtual(rid: number, preview: boolean, over: boolean): void {
+    if (this.layerId !== VIRTUAL_LIVE) this.livePrev = this.layerId;
+    this.virt = { rid, preview, over, shown: this.layerId === VIRTUAL_LIVE };
+  }
+
+  /** Makes the finished virtual image a map of its own (a session layer on the server). */
+  keep(): void {
+    const image = this.layers.get(VIRTUAL_LIVE);
+    if (this.live?.state !== "exact" || !image || !this.socket) return;
+    this.keeping = { image, disp: { ...this.disp[VIRTUAL_LIVE] } };
+    this.socket.keep();
+  }
+
+  private onKept(h: KeptHeader): void {
+    const k = this.keeping, id = h.layers[0];
+    this.keeping = null;
+    if (!k || !id || !this.ds) return;
+    const info: LayerInfo = { id, name: h.names[0] ?? id, group: VIRTUAL_GROUP, cmap: "gray", symmetric: false, unit: "counts" };
+    this.layerList = [...this.layerList, info];
+    this.ds.layers.push(info);                             // stays listed after a dataset switch
+    this.layers.set(id, k.image);
+    this.disp[id] = k.disp;
+    if (this.layers.get(VIRTUAL_LIVE) !== k.image) return; // another detector meanwhile: its image stays
+    const shown = this.layerId === VIRTUAL_LIVE;
+    this.dropLive();
+    if (shown) void this.selectLayer(id);
+  }
+
+  private dropLive(): void {
+    this.live = null;
+    delete this.disp[VIRTUAL_LIVE];
+    this.layers.delete(VIRTUAL_LIVE);
   }
 
   cancelVirtual(): void {
@@ -743,70 +846,57 @@ export class Viewer {
 
   /** The job is over without a result: back to the layer shown before. */
   private endVirtual(text: string): void {
-    const prev = this.virt?.prev ?? null;
     this.virt = null;
     this.vdProg = text;
     this.vdProgress = null;
-    delete this.disp[VIRTUAL_LIVE];
-    this.layers.delete(VIRTUAL_LIVE);
-    if (this.layerId === VIRTUAL_LIVE || this.mapLayer === VIRTUAL_LIVE) {
-      this.layerId = null;
-      this.mapImage = null;
-      this.mapLayer = null;
-      const back = prev ?? this.layerList[0]?.id;
-      if (back) void this.selectLayer(back);
-    }
+    this.dropLive();
+    if (this.layerId === VIRTUAL_LIVE || this.mapLayer === VIRTUAL_LIVE) this.showOther(this.livePrev);
   }
 
   private onVirtual(f: VirtualFrame & { hists?: Histogram[] }): void {
-    const v = this.virt, hdr = f.hdr;
-    if (!v || hdr.rid !== v.rid) return;
-    const [ny, nx] = hdr.shape, pct = Math.round((100 * hdr.done) / Math.max(1, hdr.total));
+    const v = this.virt, hdr = f.hdr, preview = !!hdr.preview;
+    if (!v || v.preview !== preview || (!preview && hdr.rid !== v.rid)) return;
+    const [height, width] = hdr.shape, range = hdr.ranges[0] ?? [0, 1], old = this.layers.get(VIRTUAL_LIVE);
     this.error = null;
-    if (!hdr.final) {                                      // live: the first image, rows below `done` still 0
-      this.vdProg = `${pct} %`;
-      this.vdProgress = pct;
-      const range = hdr.ranges[0] ?? [0, 1], live: MapImage = { data: f.images[0], width: nx, height: ny, range };
-      this.layers.set(VIRTUAL_LIVE, live);                 // selectable while it is computed
-      if (!v.shown || this.layerId === VIRTUAL_LIVE) {     // shown from the first frame on, unless left meanwhile
-        this.disp[VIRTUAL_LIVE] = { cmap: "gray", vmin: range[0], vmax: range[1] > range[0] ? range[1] : range[0] + 1 };
-        this.layerId = VIRTUAL_LIVE;
-        this.mapImage = live;
-        this.mapLayer = VIRTUAL_LIVE;
-        if (!v.shown) this.virt = { ...v, shown: true };
-      }
-      return;
+    let data = f.images[0];
+    if (!hdr.final && v.over && old && old.data.length === data.length) {      // rows below `done` are still 0
+      const done = data.subarray(0, hdr.done * width);
+      data = old.data.slice();
+      data.set(done);
     }
-    this.vdProgress = null;
-    this.vdProg = `done in ${hdr.seconds} s`;
-    const ids = hdr.layers ?? [], names = hdr.names ?? [];
-    const add: LayerInfo[] = [];
-    ids.forEach((lid, j) => {
-      if (!this.layerList.some((l) => l.id === lid) && !add.some((l) => l.id === lid))
-        add.push({ id: lid, name: names[j] ?? lid, group: VIRTUAL_GROUP, cmap: "gray", symmetric: false, unit: "counts" });
-      this.layers.set(lid, { data: f.images[j], width: nx, height: ny, range: hdr.ranges[j] ?? [0, 1],
-                             hist: f.hists?.[j] ?? histogram(f.images[j]) });
-    });
-    if (add.length) {
-      this.layerList = [...this.layerList, ...add];
-      this.ds?.layers.push(...add);                        // session layers stay listed after a dataset switch
+    const image: MapImage = { data, width, height, range, hist: hdr.final && !preview ? f.hists?.[0] ?? histogram(data) : undefined };
+    this.layers.set(VIRTUAL_LIVE, image);                  // selectable while it is computed
+    this.live = { name: hdr.names?.[0] ?? this.live?.name ?? "virtual image", state: preview ? "preview" : hdr.final ? "exact" : "partial" };
+    if (!v.shown || this.layerId === VIRTUAL_LIVE) {       // shown from the first frame on, unless left meanwhile
+      this.disp[VIRTUAL_LIVE] = { cmap: this.disp[VIRTUAL_LIVE]?.cmap ?? "gray", vmin: range[0], vmax: range[1] > range[0] ? range[1] : range[0] + 1 };
+      this.layerId = this.mapLayer = VIRTUAL_LIVE;
+      this.mapImage = image;
     }
-    delete this.disp[VIRTUAL_LIVE];
-    this.layers.delete(VIRTUAL_LIVE);
-    this.virt = null;
-    if (ids[0]) void this.selectLayer(ids[0]);
+    if (preview) {
+      this.drawNow("map");
+      const t = this.previewT.get(hdr.rid);
+      if (t !== undefined) perf.record("virtual.live", performance.now() - t);
+      for (const rid of this.previewT.keys()) if (rid <= hdr.rid) this.previewT.delete(rid);
+    } else if (!hdr.final) {
+      this.vdProgress = Math.round((100 * hdr.done) / Math.max(1, hdr.total));
+      this.vdProg = `${this.vdProgress} %`;
+    } else {
+      this.vdProgress = null;
+      this.vdProg = `done in ${hdr.seconds} s`;
+    }
+    this.virt = hdr.final && (!preview || hdr.rid === v.rid) ? null : { ...v, shown: true };
   }
 
   private onError(e: ErrorHeader): void {
     console.error("server:", e.message);
     this.error = e.message;
-    if (this.virt && (e.rid === this.virt.rid || e.rid == null)) this.endVirtual(`failed: ${e.message}`);
+    if (this.virt && (e.rid === this.virt.rid || e.rid == null || this.virt.preview)) this.endVirtual(`failed: ${e.message}`);
   }
 
   /** A pointer gesture was cancelled (e.g. the browser took the pointer): drop half-drawn drags. */
   cancelDrag(): void {
     this.roiDrag = null;
-    this.vdDrag = null;
+    this.vdUp(null);
   }
 
   // ================================================================ misc

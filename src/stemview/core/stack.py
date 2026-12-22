@@ -142,6 +142,20 @@ class Stack:
             out.append(done[off])
         return out
 
+    @property
+    def can_step(self):
+        """Can preview() be computed (every reader takes a `step`)?"""
+        return all(getattr(r, "can_step", False) for r in self.readers)
+
+    def preview(self, weights, inpaint=True, step=1):
+        """virtual() at every `step`-th grid row and column only: (K, ceil(ny / step), ceil(nx / step)) float32."""
+        wk = self.pose_weights(weights, inpaint)
+        ny, nx = self.shape
+        img = np.zeros((len(wk[0]), -(-ny // step), -(-nx // step)), np.float32)
+        for w, k, r in zip(wk, range(self.n_poses), self.readers):
+            r.virtual_rows(w, *self.pose_rect(k, 0, ny, 0, nx), img, step=step)
+        return img
+
     def virtual(self, weights, inpaint=True, block=16, cancel=None, progress=None):
         """K virtual images (K, ny, nx) float32 of frame-0 weights (K, n_sig), computed in blocks of grid rows.
         After every block: cancel() -> True aborts (returns None), then progress(img, done_rows)."""

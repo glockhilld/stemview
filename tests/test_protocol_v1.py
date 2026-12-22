@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import struct
+import time
 
 import numpy as np
 import pytest
@@ -513,3 +514,91 @@ def test_websocket_compression_is_negotiated(make_ds):
     ext, hdr, payload = run({"single": ds}, go)
     assert "permessage-deflate" in ext
     assert np.array_equal(_dp_image(hdr, payload, ds.sig_shape), ds.dp(2, 3, 3, 4, None, False)[0])
+
+
+# --------------------------------------------------------------------------- live previews, keep, drop
+def test_preview_is_the_exact_image_on_a_coarse_grid(make_ds):
+    """step adapts to the speed (tiny data: down to 1); a preview is never cached or listed as a layer."""
+    ds = make_ds("multi")                                                # two poses, DP offsets, inpainting
+    ref = ds.virtual(np.stack([detector_weight(d, ds) for d in DETS]))
+    for step in (1, 2, 3):
+        assert np.array_equal(ds.stack.preview(np.stack([detector_weight(d, ds) for d in DETS]), True, step),
+                              ref[:, ::step, ::step])
+    before = list(ds.layers)
+
+    class NoCache:
+        def __getattr__(self, name):
+            pytest.fail("a preview used the disk cache")
+
+    async def go(base, client):
+        conn = await ws(base, "multi")
+        out = await ask(conn, dict(op="virtual", rid=3, dets=DETS, preview=True))
+        conn.close()
+        return out
+    h, p = run({"multi": ds}, go, cache=NoCache())
+    s, (ny, nx) = h["step"], ds.shape
+    assert h["op"] == "virtual" and h["rid"] == 3 and h["preview"] is True and h["final"] is True and "layers" not in h
+    assert h["shape"] == [ny, nx] and h["names"][0].startswith("virtual: ")
+    got = np.frombuffer(p, "<f4").reshape(h["k"], -(-ny // s), -(-nx // s))
+    assert np.array_equal(got, ref[:, ::s, ::s]) and list(ds.layers) == before
+
+
+def test_preview_step_follows_the_speed(make_ds, monkeypatch):
+    ds, steps = make_ds("single"), []
+    real = ds.stack.preview
+
+    def slow(w, inpaint, step):
+        steps.append(step)
+        if len(steps) < 4:
+            time.sleep(0.06)
+        return real(w, inpaint, step)
+    monkeypatch.setattr(ds.stack, "preview", slow)
+
+    async def go(base, client):
+        conn = await ws(base, "single")
+        for i in range(7):
+            await ask(conn, dict(op="virtual", rid=i, det=DETS[0], preview=True))
+        conn.close()
+    run({"single": ds}, go)
+    assert steps == [1, 2, 4, 8, 4, 2, 1]
+
+
+def test_preview_refused_without_steps(make_ds, monkeypatch):
+    ds = make_ds("single")
+    monkeypatch.setattr(ds.poses[0], "can_step", False, raising=False)
+    assert ds.meta()["preview"] is False
+
+    async def go(base, client):
+        conn = await ws(base, "single")
+        out = await ask(conn, dict(op="virtual", rid=1, det=DETS[0], preview=True))
+        conn.close()
+        return out
+    h, _ = run({"single": ds}, go)
+    assert h["op"] == "error" and h["rid"] == 1 and "no live previews" in h["message"]
+
+
+def test_keep_and_drop(make_ds):
+    """keep=false leaves no layer behind; "keep" makes one from the finished image; "drop" removes only those."""
+    ds = make_ds("single")
+    before = list(ds.layers)
+
+    async def go(base, client):
+        conn = await ws(base, "single")
+        early = await ask(conn, dict(op="keep", rid=1))
+        fh, fp = (await virtual(conn, dict(op="virtual", rid=2, det=DETS[0], keep=False)))[-1]
+        assert list(ds.layers) == before
+        kept, _ = await ask(conn, dict(op="keep", rid=3))
+        listed = [lay["id"] for lay in json.loads((await client.fetch(base + "/api/v1/datasets/")).body)[0]["layers"]]
+        img = (await client.fetch(f"{base}/api/v1/datasets/single/layers/{kept['layers'][0]}")).body
+        dropped, _ = await ask(conn, dict(op="drop", rid=4, layer=kept["layers"][0]))
+        again = await ask(conn, dict(op="drop", rid=5, layer=kept["layers"][0]))
+        own = await ask(conn, dict(op="drop", rid=6, layer=before[0]))
+        conn.close()
+        return early, fh, fp, kept, listed, img, dropped, again, own
+    early, fh, fp, kept, listed, img, dropped, again, own = run({"single": ds}, go)
+    assert early[0]["op"] == "error" and "no finished virtual image" in early[0]["message"]
+    assert "layers" not in fh and kept["op"] == "kept" and kept["rid"] == 3 and kept["names"] == fh["names"]
+    assert listed == before + kept["layers"] and img == fp
+    assert dropped == dict(op="dropped", rid=4, layer=kept["layers"][0]) and list(ds.layers) == before
+    for h, _ in (again, own):
+        assert h["op"] == "error" and "not a kept virtual image" in h["message"]

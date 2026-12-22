@@ -29,11 +29,11 @@ test("help panel: shortcuts grouped by group, updated on register", () => {
   expect([...sections[0].querySelectorAll("tr")[1].querySelectorAll("kbd")].map((k) => k.textContent)).toEqual(["Shift", "↑"]);
 });
 
-test("perf panel: six metrics, over target in red, enabled while mounted", () => {
+test("perf panel: seven metrics, over target in red, enabled while mounted", () => {
   const s = (last: number, p50: number, p95: number, n: number): MetricStats => ({ last, p50, p95, n });
   const stats: Record<Metric, MetricStats> = {
     "dp.client": s(5, 6, 9.5, 120), "dp.server": s(40, 30, 80, 120), "dp.network": s(2, 2, 3, 120),
-    "display.update": s(1, 1.5, 2, 10), "layer.switch": s(0, 0, 0, 0), frame: s(16, 16.5, 25, 300),
+    "display.update": s(1, 1.5, 2, 10), "virtual.live": s(20, 25, 40, 50), "layer.switch": s(0, 0, 0, 0), frame: s(16, 16.5, 25, 300),
   };
   const perf: PerfModule = { enabled: false, record() {}, stats: () => stats, subscribe: () => () => {} };
   const el = target();
@@ -41,13 +41,13 @@ test("perf panel: six metrics, over target in red, enabled while mounted", () =>
   flushSync();
   expect(perf.enabled).toBe(true);
   const rows = [...el.querySelectorAll("tbody tr")];
-  expect(rows.length).toBe(6);
+  expect(rows.length).toBe(7);
   const cellsOf = (i: number) => [...rows[i].querySelectorAll("td")];
   expect(cellsOf(0).map((td) => td.textContent)).toEqual(["hover → DP (client)", "5.00", "6.00", "9.50", "120", "< 8.00"]);
   expect(cellsOf(0).map((td) => td.classList.contains("bad"))).toEqual([false, false, false, true, false, false]);
   expect(cellsOf(1).some((td) => td.classList.contains("bad"))).toBe(false);      // no target for the server
-  expect(cellsOf(4).map((td) => td.textContent).slice(1, 5)).toEqual(["—", "—", "—", "0"]);
-  expect(cellsOf(5).map((td) => td.classList.contains("bad")).slice(1, 4)).toEqual([false, false, true]);
+  expect(cellsOf(5).map((td) => td.textContent).slice(1, 5)).toEqual(["—", "—", "—", "0"]);
+  expect(cellsOf(6).map((td) => td.classList.contains("bad")).slice(1, 4)).toEqual([false, false, true]);
   unmount(c);
   expect(perf.enabled).toBe(false);
 });

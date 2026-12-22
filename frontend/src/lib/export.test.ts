@@ -101,7 +101,7 @@ describe("crop and names", () => {
                calib: { centre: [255.5, 256.5], mrad_per_px: 0.44, inv_nm_per_px: 0.06, ht_kv: 20, scan_step: 0, scan_unit: "nm" } };
   const img = { data: new Float32Array(4), width: 2, height: 2 };
   const view = (over: Partial<Record<string, unknown>>) => ({
-    ds, mapImage: img, mapLayer: "exx", layerMeta: { name: "εxx" }, mapUnit: "%",
+    ds, mapImage: img, mapLayer: "exx", layerMeta: { name: "εxx" }, mapName: "εxx", mapUnit: "%",
     mapDisplay: { cmap: "RdBu_r", vmin: -1, vmax: 1, scale: "linear" },
     dp: { image: img, hist: null, hdr: { y0: 360, y1: 361, x0: 386, x1: 387, n: 5, total: 16638 } },
     dpDisplay: { cmap: "inferno", vmin: 1, vmax: 50, scale: "log" }, dpSource: "all", inpaint: true, minPct: 50, maxPct: 99.8,
@@ -111,7 +111,8 @@ describe("crop and names", () => {
   it("map: dataset + layer (+ crop); virtual images are named 'virtual'", () => {
     expect(exportSubject(view({}), "map", null)!.name).toBe("scan1_exx");
     expect(exportSubject(view({}), "map", { x0: 10, y0: 20, x1: 110, y1: 70 })!.name).toBe("scan1_exx_crop_y20-69_x10-109");
-    expect(exportSubject(view({ mapLayer: "__virtual" }), "map", null)!.name).toBe("scan1_virtual");
+    expect(exportSubject(view({ mapLayer: "__virtual", live: { name: "v", state: "preview" } }), "map", null)).toBeNull();
+    expect(exportSubject(view({ mapLayer: "__virtual", live: { name: "v", state: "exact" } }), "map", null)!.name).toBe("scan1_virtual");
     const m = exportSubject(view({}), "map", null)!.meta;
     expect(m).toMatchObject({ kind: "map", layer: "exx", layer_name: "εxx", unit: "%", grid: ds.grid });
     expect(exportSubject(view({ mapImage: null }), "map", null)).toBeNull();

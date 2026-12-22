@@ -16,6 +16,7 @@ stemview schema                    # JSON Schema: config format v1, plugin optio
 stemview dp CONFIG --y Y --x X [--h H --w W] [--pose K ...] [--no-inpaint] [-o OUT.npy|OUT.png]
 stemview layer CONFIG LAYER [-o OUT.npy|OUT.png]
 stemview virtual CONFIG --det '{"kind": "ring", "r0": 40, "r1": 90}' [--det ...] [-o OUT.npy|OUT.png]
+stemview calibrate CONFIG [-o OUT.npy|OUT.png]     # mean pattern and the bright-field disk in it
 ```
 
 In a source checkout prefix with `uv run` (`uv run stemview info ...`).
@@ -31,6 +32,8 @@ Recipes:
 | Numbers, not pictures | `-o out.npy` (float32, `numpy.load`); the JSON always has `stats` (min, max, mean, sum, nan) |
 | Strain / spot-fit values at a pixel | `stemview dp ...` → `.result.tables` (same tables as the info panel) |
 | Virtual BF / ADF image | `stemview virtual CONFIG --det '{"kind": "disk", "r1": 10}' -o bf.png` |
+| Bright-field disk: centre, radius | `stemview calibrate CONFIG` → `.fit` (`ok: false` + `reason` when there is none; nothing is changed) |
+| BF / ABF / ADF / HAADF without radii | `--det BF` ... (from that fit), `--det total` (all counts) |
 | A plugin's detector preset | `--det "strain spots"` (names: `.datasets[].detectors[].name` of `info`) |
 | A map from the config or a plugin | `stemview layer CONFIG exx -o exx.png` (ids: `.datasets[].layers[].id`) |
 | Start / check / stop the web server | `stemview serve CONFIG --detach --json`, `stemview status --json`, `stemview stop --json` |
@@ -90,6 +93,7 @@ No linter is configured; match the surrounding style (line length ≤ 120, compa
 | `src/stemview/headless.py`, `render.py` | agent / script API behind `info`, `schema`, `dp`, `layer`, `virtual`; PNG writer (numpy + zlib) |
 | `src/stemview/config.py` | config format v1 (pydantic), array references, legacy conversion |
 | `src/stemview/data.py` | `Dataset` = readers + `core/` stack, correction, calibration + layers + plugins |
+| `src/stemview/overview.py` | mean pattern, bright-field disk fit, presets (`Dataset.overview()`, computed on first use) |
 | `src/stemview/readers/` | `Reader` protocol, `raw_csr.py`, `hdf5.py`, `frames.py` (dense flat files, mapped); registry via entry points `stemview.readers` |
 | `src/stemview/plugins/` | plugin interface, `spot_strain.py`; entry points `stemview.plugins` |
 | `src/stemview/core/kernels.py` | every numba kernel, and the lock they must be called with |
@@ -112,6 +116,8 @@ No linter is configured; match the surrounding style (line length ≤ 120, compa
 - **numba**: never compile one function both serial and `parallel` with `cache=True` (the disk cache does not tell
   them apart), and never pass a non-native array to a kernel (it may be read unswapped without an error).
 - **Performance**: compare `uv run python tools/bench.py --old OTHER_CHECKOUT` before and after touching a data path.
+- **`Dataset.meta()` never reads data**: listing datasets must stay instant. What needs data goes into `overview()`.
+- **Previews are never results**: not cached, not kept, not exported, not in the CLI.
 - **Wire protocol** changes need `docs/protocol-v1.md`, `frontend/src/lib/protocol.ts` and `tests/test_protocol_v1.py`
   together; incompatible ones bump `PROTOCOL` (`src/stemview/protocol.py`).
 - **Tests compare against independent numpy references** (exact equality where counts are integers). Keep new

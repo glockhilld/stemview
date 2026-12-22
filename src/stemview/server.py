@@ -12,8 +12,9 @@ REST (a trailing slash is optional on every route)
 WebSocket /api/v1/datasets/<id>/ws           (same-origin browsers, the Tauri shell, and clients without Origin)
   client -> {"op": "hello", "protocol", "accept": ["u2"]?}  -> hello (+ accepted DP dtypes), or error + close 4001
   client -> {"op": "dp", "rid", "y0", "y1", "x0", "x1", "poses": null|[k..], "inpaint": bool}
-  client -> {"op": "virtual", "rid", "det": {...} | "dets": [{...}, ...], "inpaint": bool}   (latest request wins)
-  client -> {"op": "cancel"}
+  client -> {"op": "virtual", "rid", "det": {...} | "dets": [{...}, ...], "inpaint": bool, "preview"?, "keep"?}
+            (latest request wins)
+  client -> {"op": "cancel"} | {"op": "keep", "rid"} | {"op": "drop", "rid", "layer"}
   server -> binary: u32 header length | JSON header | pad to 4 | payload;  {"op": "error", "rid", "message"}
 Every route answers 403 unless the Host header names this server (localhost, 127.0.0.1, [::1], the --host
 address, --allow-host names): a DNS-rebinding page cannot pass it, whatever its Origin.
@@ -23,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import signal
 import struct
 import time
@@ -54,6 +56,7 @@ TRUSTED_ORIGINS = {"tauri://localhost", "http://tauri.localhost", "https://tauri
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 DP_DTYPES = ("u2",)                     # DP value types a client may accept in hello besides f4
 WS_COMPRESSION = {"compression_level": 1, "mem_level": 8}    # permessage-deflate: ~3x smaller DPs, ~1-10 ms
+PREVIEW_MS = 50                         # a preview takes the finest grid it can compute in about this time
 CLOSE_PROTOCOL = 4001                   # WebSocket close code: client and server speak different protocols
 
 
@@ -177,6 +180,8 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
         self.dsobj: Dataset = self.datasets[did]
         self.loop = tornado.ioloop.IOLoop.current()
         self.virt_gen = 0
+        self.step = max(1, round(math.sqrt(self.dsobj.shape[0] * self.dsobj.shape[1]) / 128))    # of the next preview
+        self.last = None                          # (names, images) of the last finished virtual image, for "keep"
         self.accept: frozenset = frozenset()      # DP value types besides f4 the client accepts (hello)
 
     def get_compression_options(self):
@@ -203,9 +208,21 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
                 await self.handle_dp(req)
             elif req["op"] == "virtual":
                 self.virt_gen += 1
+                self.last = None
                 asyncio.ensure_future(self.handle_virtual(req, self.virt_gen))
             elif req["op"] == "cancel":
                 self.virt_gen += 1
+            elif req["op"] == "keep":
+                if self.last is None:
+                    raise ValueError("no finished virtual image to keep")
+                self.safe_write(pack(dict(op="kept", rid=req.get("rid"), layers=self.keep(*self.last),
+                                          names=self.last[0])))
+            elif req["op"] == "drop":
+                lid = req["layer"]
+                if not getattr(self.dsobj.layers.get(lid), "session", False):
+                    raise ValueError(f"{lid!r} is not a kept virtual image")
+                del self.dsobj.layers[lid]
+                self.safe_write(pack(dict(op="dropped", rid=req.get("rid"), layer=lid)))
         except Exception as e:            # report to the client instead of dropping the socket
             log.exception("request failed")
             self.error(req, e)
@@ -257,6 +274,16 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
             hdr["dtype"], payload = dp_values(flat, self.accept)
         self.safe_write(pack(hdr, payload))
 
+    def keep(self, names, imgs) -> list[str]:
+        """Virtual images -> session layers, listed for every client of the dataset until dropped; their ids."""
+        ds, stamp, lids = self.dsobj, int(time.time() * 1000), []
+        for j, (name, a) in enumerate(zip(names, imgs)):
+            while f"virtual_{stamp}_{j}" in ds.layers:
+                stamp += 1
+            lids.append(f"virtual_{stamp}_{j}")
+            ds.add_layer(lids[-1], Layer(name, "virtual", (lambda a=a: a), "gray", session=True))
+        return lids
+
     async def handle_virtual(self, req, gen):
         try:                                  # runs detached (ensure_future): report errors here
             await self._virtual(req, gen)
@@ -281,6 +308,28 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
             return dict(op="virtual", rid=req.get("rid"), k=K, done=int(done), total=ny, final=False,
                         shape=[ny, nx], ranges=[finite_range(a[:done]) for a in img], **extra)
 
+        if req.get("preview"):
+            if not ds.stack.can_step:
+                raise ValueError("this dataset has no live previews (chunked or compressed data)")
+            step = self.step
+
+            def coarse():
+                t = time.perf_counter()
+                return None if cancelled() else (ds.stack.preview(w.reshape(K, -1), inpaint, step),
+                                                 (time.perf_counter() - t) * 1e3)
+            res = await self.loop.run_in_executor(VIRT_POOL, coarse)
+            if res is None or cancelled():
+                return
+            img, ms = res
+            if ms > PREVIEW_MS:
+                self.step = step * 2
+            elif ms < PREVIEW_MS / 5 and step > 1:        # half the step costs four times as much
+                self.step = step // 2
+            hdr = dict(frame(img, len(img[0])), done=ny, final=True, preview=True, step=step, names=labels,
+                       seconds=round(ms / 1e3, 4))
+            self.safe_write(pack(hdr, img.astype("<f4").tobytes()))
+            return
+
         def progress(img, done):                          # img (K, ny, nx), rows below `done` not computed yet
             now = time.perf_counter()
             if now - last[0] < 0.7 and done < ny:
@@ -295,13 +344,10 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
             log.info("%s: %s from the disk cache", ds.id, "; ".join(labels))
         if img is None or cancelled():
             return
-        stamp, lids = int(time.time() * 1000), []
-        for j, (label, a) in enumerate(zip(labels, img)):
-            while f"virtual_{stamp}_{j}" in ds.layers:   # session layers are shared by every client
-                stamp += 1
-            lids.append(f"virtual_{stamp}_{j}")
-            ds.add_layer(lids[-1], Layer(label, "virtual", (lambda a=a: a), "gray"))
-        hdr = frame(img, ny, layers=lids, names=labels, seconds=round(time.perf_counter() - t0, 1))
+        self.last = labels, img
+        hdr = frame(img, ny, names=labels, seconds=round(time.perf_counter() - t0, 1))
+        if req.get("keep", True):
+            hdr["layers"] = self.keep(labels, img)
         hdr["final"] = True
         self.safe_write(pack(hdr, img.astype("<f4").tobytes()))
 

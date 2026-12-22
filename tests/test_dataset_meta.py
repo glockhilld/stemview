@@ -24,19 +24,20 @@ def test_meta_single(synth, make_ds):
     m = make_ds("single").meta()
     assert m == dict(
         id="single", name="single pose", shape=[6, 9], grid=[0, 6, 0, 9], sig=[SIG, SIG], n_poses=1, inpaint=True,
+        preview=True,
         calib=calib(synth.CENTRE, 0.44),
         layers=[dict(id="total", name="total counts", group="images", cmap="gray", symmetric=False, unit=""),
                 dict(id="stack1", name="stack slice 1", group="extra", cmap="viridis", symmetric=True,
                      unit="nm")],
         overlay_groups=[], detectors=[], plugins=[])
     assert list(m) == ["id", "name", "shape", "grid", "sig", "n_poses", "inpaint", "calib", "layers",
-                       "overlay_groups", "detectors", "plugins"]
+                       "overlay_groups", "detectors", "plugins", "preview"]
     json.dumps(m, allow_nan=False)                                   # JSON serialisable as is
 
 
 def test_meta_bare(make_ds):
     m = make_ds("bare").meta()
-    assert m == dict(id="bare", name="bare", shape=[6, 9], grid=[0, 6, 0, 9], sig=[SIG, SIG], n_poses=1,
+    assert m == dict(id="bare", name="bare", shape=[6, 9], grid=[0, 6, 0, 9], sig=[SIG, SIG], n_poses=1, preview=True,
                      inpaint=False, calib=calib([250.0, 228.4]), layers=[], overlay_groups=[], detectors=[],
                      plugins=[])
     json.dumps(m, allow_nan=False)
@@ -55,7 +56,7 @@ def test_meta_multi(synth, make_ds):
                 unit="") for j in range(3)])
     used = [j for j in range(3) if st["use"][j]]                     # bool mask in the synthetic data -> [0, 2]
     assert m == dict(
-        id="multi", name="two poses merged", shape=[6, 9], grid=[1, 7, 1, 10], sig=[SIG, SIG], n_poses=2,
+        id="multi", name="two poses merged", shape=[6, 9], grid=[1, 7, 1, 10], sig=[SIG, SIG], n_poses=2, preview=True,
         inpaint=True, calib=calib(synth.CENTRE_FROM, 0.5), layers=layers, overlay_groups=ALL_GROUPS,
         detectors=[dict(name="strain spots", det=dict(kind="spots", points=st["p_ref"][used].tolist(), r=6.0))],
         plugins=[dict(id="spot_strain", type="spot_strain")])

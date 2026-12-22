@@ -4,7 +4,7 @@
 // layers and of the PACBED are computed in the decode worker (lib/decode.worker.ts); without Worker support
 // (tests, Node) everything runs inline.
 
-import type { ApiModule, Histogram, LayerImage } from "./contracts";
+import type { ApiModule, DetectorInfo, Histogram, LayerImage } from "./contracts";
 import type { DatasetMeta, Prim, ServerInfo } from "./protocol";
 import { API } from "./protocol";
 import { decodeFrame, type Decoded } from "./decode";
@@ -89,15 +89,14 @@ export async function fetchLayer(ds: string, layer: string, signal?: AbortSignal
   return { data, width, height, range, hist };
 }
 
-export async function fetchDetector(ds: string, sig: [number, number], signal?: AbortSignal):
-    Promise<{ pacbed: Float32Array; mask: Uint8Array; hist: Histogram }> {
+export async function fetchDetector(ds: string, sig: [number, number], signal?: AbortSignal): Promise<DetectorInfo> {
   const r = await get(`${dsPath(ds)}/detector`, signal);
   const buf = await r.arrayBuffer(), n = sig[0] * sig[1];
   if (buf.byteLength !== 5 * n) throw new Error(`detector: ${buf.byteLength} bytes, expected ${5 * n} for ${sig[0]}x${sig[1]}`);
   const mask = new Uint8Array(buf.slice(4 * n));
   const { data, hist } = await decoder().histogram(new Float32Array(buf, 0, n));
   signal?.throwIfAborted();
-  return { pacbed: data, mask, hist };
+  return { pacbed: data, mask, hist, frames: header(r, "X-Frames"), fit: header(r, "X-Fit"), detectors: header(r, "X-Detectors") };
 }
 
 export function fetchOverlay(ds: string, signal?: AbortSignal): Promise<Prim[]> {
