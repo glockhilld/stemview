@@ -14,7 +14,9 @@ Conventions
 
 Optional extras (not part of the protocol, used when present): ``files`` - the paths the data lives in, for the
 virtual-image cache fingerprint (default: the file part of the location); ``warmup()`` - compile / prepare
-whatever the first virtual image would otherwise wait for, without reading the data.
+whatever the first virtual image would otherwise wait for, without reading the data; ``can_step = True`` -
+``virtual_rows`` takes ``step=s`` and computes only every s-th row and column of the rectangle (``out`` has shape
+``(K, ceil((y1-y0)/s), ceil((x1-x0)/s))``), s**2 times faster than the whole: live previews need it.
 """
 from __future__ import annotations
 

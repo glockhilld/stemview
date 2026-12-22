@@ -16,6 +16,7 @@ class ArrayReader:
     """In-memory dense reader over a (ny, nx, sy, sx) array; the reference semantics of :class:`Reader`."""
 
     sparse = False
+    can_step = True
 
     def __init__(self, data: np.ndarray):
         assert data.ndim == 4, data.shape
@@ -35,13 +36,12 @@ class ArrayReader:
         block = self.data[a:b, c:d].reshape(-1, n_sig)
         return block.sum(0, dtype=np.float64), int(block.shape[0])
 
-    def virtual_rows(self, weights, y0, y1, x0, x1, out):
-        a, b, c, d = self._clip(y0, y1, x0, x1)
-        if a >= b or c >= d:
-            return
-        n_sig = self.sig_shape[0] * self.sig_shape[1]
-        frames = self.data[a:b, c:d].reshape(b - a, d - c, n_sig).astype(np.float64)
-        out[:, a - y0:b - y0, c - x0:d - x0] += np.einsum("kp,yxp->kyx", weights.astype(np.float64), frames)
+    def virtual_rows(self, weights, y0, y1, x0, x1, out, step=1):
+        ny, nx = self.nav_shape
+        for i, y in enumerate(range(y0, y1, step)):
+            for j, x in enumerate(range(x0, x1, step)):
+                if 0 <= y < ny and 0 <= x < nx:
+                    out[:, i, j] += weights.astype(np.float64) @ self.data[y, x].ravel().astype(np.float64)
 
 
 def check_reader(reader: Reader, dense: np.ndarray, *, seed: int = 0, rtol: float = 1e-5) -> None:
@@ -67,14 +67,15 @@ def check_reader(reader: Reader, dense: np.ndarray, *, seed: int = 0, rtol: floa
         np.testing.assert_allclose(acc, racc, rtol=rtol, atol=1e-6, err_msg=f"sum_frames{r}")
     rng = np.random.default_rng(seed)
     w = np.ascontiguousarray(rng.standard_normal((3, n_sig)), np.float32)
-    for r in rects:
+    for r, step in [(r, 1) for r in rects] + [(r, s) for r in rects for s in (2, 3) if getattr(reader, "can_step", False)]:
         y0, y1, x0, x1 = r
         if y1 <= y0 or x1 <= x0:
             continue
-        shape = (3, y1 - y0, x1 - x0)
+        shape = (3, len(range(y0, y1, step)), len(range(x0, x1, step)))
         start = rng.standard_normal(shape).astype(np.float32)          # accumulate, don't overwrite
         out, rout = start.copy(), start.copy()
-        reader.virtual_rows(w, y0, y1, x0, x1, out)
-        ref.virtual_rows(w, y0, y1, x0, x1, rout)
+        kw = {} if step == 1 else {"step": step}
+        reader.virtual_rows(w, y0, y1, x0, x1, out, **kw)
+        ref.virtual_rows(w, y0, y1, x0, x1, rout, **kw)
         scale = max(1.0, float(np.abs(rout).max()))
-        np.testing.assert_allclose(out, rout, rtol=rtol, atol=1e-4 * scale, err_msg=f"virtual_rows{r}")
+        np.testing.assert_allclose(out, rout, rtol=rtol, atol=1e-4 * scale, err_msg=f"virtual_rows{r}, step {step}")

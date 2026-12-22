@@ -92,7 +92,9 @@ No linter is configured; match the surrounding style (line length ≤ 120, compa
 | `src/stemview/data.py` | `Dataset` = readers + `core/` stack, correction, calibration + layers + plugins |
 | `src/stemview/readers/` | `Reader` protocol, `raw_csr.py`, `hdf5.py`; registry via entry points `stemview.readers` |
 | `src/stemview/plugins/` | plugin interface, `spot_strain.py`; entry points `stemview.plugins` |
-| `src/stemview/server.py` | tornado routes, WebSocket protocol, detector shapes (`normalize_detector`, `detector_weight`) |
+| `src/stemview/core/kernels.py` | every numba kernel, and the lock they must be called with |
+| `src/stemview/detectors.py` | virtual detectors: description -> weights (`normalize_detector`, `detector_weight`) |
+| `src/stemview/server.py` | tornado routes, WebSocket protocol |
 | `src/stemview/daemon.py` | `serve --detach`, `stop`, `status` (pid / log files) |
 | `frontend/` | Svelte 5 + TS client ([`docs/frontend.md`](docs/frontend.md)) |
 | `desktop/` | Tauri v2 shell ([`desktop/README.md`](desktop/README.md)) |
@@ -103,8 +105,9 @@ No linter is configured; match the surrounding style (line length ≤ 120, compa
 - **Agent surface is a contract.** Headless commands print one JSON object on stdout and nothing else; errors
   are `ConfigError` with a one-line `file: field: problem` message. Never print progress to stdout. A feature
   added to the browser client that shows data should be reachable through `headless.py` as well.
-- **JSON has no NaN**: pass results through `server.jsonable` (non-finite → `null`).
-- **One implementation per concept.** Detector geometry lives in `server.py` and is reused by `headless.py`; the
+- **JSON has no NaN**: pass results through `protocol.jsonable` (non-finite → `null`).
+- **One implementation per concept.** Detector geometry lives in `detectors.py`, numba kernels in
+  `core/kernels.py`; the
   client's colormap names are `config.CMAPS` / `render.CMAPS`. Do not fork them.
 - **Wire protocol** changes need `docs/protocol-v1.md`, `frontend/src/lib/protocol.ts` and `tests/test_protocol_v1.py`
   together; incompatible ones bump `PROTOCOL` (`src/stemview/protocol.py`).
