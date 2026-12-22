@@ -5,7 +5,7 @@ All comparisons are exact: counts are integers and the inpainting weights are dy
 import numpy as np
 import pytest
 
-SIG = 512                                   # synthetic detector size (conftest); stemview.data has no SIG since M1
+SIG = 512                                   # synthetic detector size (conftest)
 NPIX = SIG * SIG
 
 
@@ -138,7 +138,7 @@ def test_shuffled_mask_idx_matches_sorted(synth, make_ds):
     """multi uses an explicit, shuffled mask_idx with W rows in that order; result must not depend on order."""
     spec = synth.specs["multi"]
     a = make_ds(spec)
-    b = make_ds(spec.variant(prep=str(synth.files["prep"]), laplace=str(synth.files["W"])))
+    b = make_ds(spec.variant(correction=dict(mask_idx=None, inpaint=str(synth.files["W"]))))
     assert not np.array_equal(a.mask_idx, b.mask_idx) and np.array_equal(np.sort(a.mask_idx), b.mask_idx)
     for rect in [(0, 6, 0, 9), (2, 3, 3, 4)]:
         assert np.array_equal(a.dp(*rect)[0], b.dp(*rect)[0])
@@ -165,15 +165,8 @@ def test_pacbed_from_pose_pacbeds(synth, make_ds):
     assert np.array_equal(ds.pacbed, ref.reshape(SIG, SIG).astype(np.float32))
 
 
-def test_pose_pacbeds_take_precedence_over_pacbed(synth, make_ds):
-    spec = synth.specs["multi"]
-    a = make_ds(spec)
-    b = make_ds(spec.variant(pacbed=str(synth.files["pacbed"])))
-    assert np.array_equal(a.pacbed, b.pacbed)
-
-
 def test_pacbed_without_W_is_raw(synth, make_ds):
-    spec = synth.specs["bare"].variant(pacbed=str(synth.files["pacbed"]))
+    spec = synth.specs["bare"].variant(correction=dict(pacbed=f"{synth.files['pacbed']}:pacbed_sum"))
     ds = make_ds(spec)
     assert np.array_equal(ds.pacbed, synth.vols[0].sum((0, 1)))
     assert make_ds("bare").pacbed is None

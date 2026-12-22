@@ -1,7 +1,6 @@
-"""M1 server changes: WebSocket origin check, request validation and error replies, virtual-image disk cache,
+"""Server: WebSocket origin check, request validation and error replies, virtual-image disk cache,
 per-dataset load isolation. Uses the synthetic data and fixtures of conftest.py."""
 import asyncio
-import copy
 import json
 import logging
 import struct
@@ -133,16 +132,17 @@ def test_virtual_key(synth, make_ds, tmp_path):
     k = ds.virtual_key(w)
     assert k == make_ds("multi").virtual_key(w) and len(k) == 64
     assert k != ds.virtual_key(w, inpaint=False) and k != ds.virtual_key(w * 2)
-    assert k != make_ds(synth.specs["multi"].variant(dp_offsets=[[0, 0], [0, 0]])).virtual_key(w)
+    assert k != make_ds(synth.specs["multi"].variant(align=dict(dp_offsets=[[0, 0], [0, 0]]))).virtual_key(w)
     assert k != make_ds(synth.specs["multi"].variant("other")).virtual_key(w)         # dataset id
 
 
 # --------------------------------------------------------------------------- loading
 def test_load_datasets_skips_bad_ones(synth, caplog):
-    good = copy.deepcopy(synth.specs["single"].cfg)
-    bad_file = dict(good, id="bad_file", prep=str(synth.root / "missing.npz"))
-    bad_pose = dict(good, id="bad_pose", poses=[str(synth.root / "nope.toml")])
-    dup = dict(copy.deepcopy(synth.specs["bare"].cfg), id="single")
+    single = synth.specs["single"]
+    good = single.cfg
+    bad_file = single.variant("bad_file", correction=dict(mask=f"{synth.root / 'missing.npz'}:mask")).cfg
+    bad_pose = single.variant("bad_pose", source=dict(poses=[str(synth.root / "nope.toml")])).cfg
+    dup = synth.specs["bare"].variant("single").cfg
     with caplog.at_level(logging.ERROR, "stemview"):
         ds = load_datasets([bad_file, good, bad_pose, dup])
     assert list(ds) == ["single"] and ds["single"].n_poses == 1
@@ -158,13 +158,13 @@ def test_virtual_key_tracks_data_files(synth, make_ds, tmp_path):
     import os
     import shutil
     d = tmp_path / "copy"
-    shutil.copytree(synth.root, d, ignore=shutil.ignore_patterns("v1cfg", "converted"))
-    cfg = dict(copy.deepcopy(synth.specs["bare"].cfg), poses=[str(d / "pose0_short.toml")], prep=str(d / "prep.npz"))
+    shutil.copytree(synth.root, d, ignore=shutil.ignore_patterns("v1cfg"))
+    spec = synth.specs["bare"].variant(source=dict(poses=[str(d / "pose0_short.toml")]))
     w = np.ones((512, 512), np.float32)
-    k = make_ds(synth.specs["bare"].variant(**cfg)).virtual_key(w)
+    k = make_ds(spec).virtual_key(w)
     st = os.stat(d / "pose0_values.bin")
     os.utime(d / "pose0_values.bin", ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))      # data file rewritten
-    assert make_ds(synth.specs["bare"].variant(**cfg)).virtual_key(w) != k
+    assert make_ds(spec).virtual_key(w) != k
 
 
 def test_warmup_drops_datasets_whose_kernels_fail(make_ds, caplog):

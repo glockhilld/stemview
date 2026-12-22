@@ -6,7 +6,7 @@ import zlib
 import numpy as np
 import pytest
 
-from m1_helpers import random_volume, write_raw_csr
+from helpers import random_volume, write_raw_csr
 from stemview import cli, headless, render
 
 NAV, SIG = (5, 7), (24, 32)

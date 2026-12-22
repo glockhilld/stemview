@@ -12,7 +12,7 @@ import tornado.websocket
 
 from stemview.server import describe, finite_range, jsonable
 
-SIG = 512                                   # synthetic detector size (conftest); stemview.data has no SIG since M1
+SIG = 512                                   # synthetic detector size (conftest)
 NPIX = SIG * SIG
 
 
@@ -140,7 +140,7 @@ def test_ws_dp_spot_strain_nan_descan(run_server, synth, make_ds):
     st["ty"] = np.full_like(st["exx"], np.nan)
     p = synth.root / "strain_ws_nandescan_m2.npz"
     np.savez(p, **st)
-    ds = make_ds(synth.specs["multi"].variant(strain=str(p)))
+    ds = make_ds(synth.specs["multi"].variant(plugin=dict(strain=str(p))))
     hdr, _ = ws_session(run_server, {"multi": ds}, "multi",
                         lambda conn, *_: ask(conn, dict(op="dp", rid=1, y0=1, x0=3)))
     res = hdr["result"]
@@ -185,8 +185,7 @@ def test_ws_unknown_dataset_closes(run_server, make_ds):
 
 
 def test_ws_invalid_json_gets_error_reply(run_server, make_ds):
-    # M1 fix (was a strict xfail): a non-JSON message raised UnboundLocalError in on_message's except block
-    # (req unbound); tornado then closed the socket instead of replying with an error
+    # answered with an error; the socket stays open
     async def body(conn, *_):
         await conn.write_message("this is not json")
         return await recv(conn, timeout=1.0)
@@ -277,7 +276,7 @@ def test_ws_virtual_progress_throttle(run_server, synth, make_ds):
     """40-row grid (rows >= 6 lie outside the pose scan) -> blocks of 16 rows: done = 16, (32), 40.
 
     The first block is always sent, intermediate ones only if >= 0.7 s passed, the last one always."""
-    spec = synth.specs["single"].variant("tall", grid=[0, 40, 0, 9])
+    spec = synth.specs["single"].variant("tall", align=dict(grid=[0, 40, 0, 9]))
     ds = make_ds(spec)
     det = {"kind": "disk", "cy": 240.5, "cx": 250.0, "r1": 12.25}
 
@@ -328,8 +327,7 @@ def test_ws_virtual_latest_request_wins(run_server, synth, make_ds):
 
 
 def test_ws_virtual_error_reported(run_server, make_ds):
-    # M1 fix (was a strict xfail): handle_virtual runs via ensure_future outside on_message's try, so errors
-    # (here: unknown detector kind) never reached the client
+    # handle_virtual runs detached (ensure_future): its errors have to reach the client as well
     async def body(conn, *_):
         await conn.write_message(json.dumps(dict(op="virtual", rid=9, det={"kind": "bogus"})))
         return await recv(conn, timeout=1.0)

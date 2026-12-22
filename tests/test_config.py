@@ -1,6 +1,5 @@
-"""Config format v1: validation messages, relative paths, array references, legacy loading and convert-config.
+"""Config format v1: validation messages, relative paths, array references, dicts.
 Uses the synthetic data of conftest.py."""
-import copy
 import json
 import logging
 import os
@@ -10,8 +9,8 @@ import numpy as np
 import pytest
 
 from stemview import cli
-from stemview.config import (ArrayRef, ConfigError, _toml_value, as_config, convert_legacy_file, dump_toml,
-                             load_array, parse_ref, read_config)
+from stemview.config import (ArrayRef, ConfigError, _toml_value, as_config, dump_toml, load_array, parse_ref, portable,
+                             read_config)
 from stemview.data import Dataset
 
 RECTS = [(0, 1, 0, 1), (2, 3, 3, 4), (1, 2, 3, 4), (0, 6, 0, 9), (4, 6, 1, 5), (5, 6, 0, 1)]
@@ -185,110 +184,37 @@ def test_toml_writer_roundtrip():
         _toml_value(None)
 
 
-# --------------------------------------------------------------------------- legacy configs
-def _write_legacy(path, entries):
-    lines = []
-    for e in entries:
-        lines.append("[[dataset]]")
-        lines += [f"{k} = {_toml_value(v)}" for k, v in e.items() if k != "layer" and v is not None]
-        for lay in e.get("layer", []):
-            lines += ["[[dataset.layer]]"] + [f"{k} = {_toml_value(v)}" for k, v in lay.items()]
-        lines.append("")
-    path.write_text("\n".join(lines))
-
-
-def _relative_legacy(cfg, root):
-    """The conftest dict config with every path relative to `root` (legacy: relative to the cwd)."""
-    out = copy.deepcopy(cfg)
-    r = lambda p: rel(p, root)                                                 # noqa: E731
-    for k in ("prep", "laplace", "pacbed", "centre_from", "spotfit", "spot_ref", "strain"):
-        if out.get(k):
-            out[k] = r(out[k])
-    for k in ("poses", "pose_pacbeds"):
-        if out.get(k):
-            out[k] = [r(p) for p in out[k]]
-    for lay in out.get("layer", []):
-        lay["file"] = r(lay["file"])
-    return out
-
-
-def test_convert_config(synth, make_ds, tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(synth.root)                                               # legacy: relative to the cwd
-    old = tmp_path / "datasets.toml"
-    _write_legacy(old, [_relative_legacy(synth.specs[n].cfg, synth.root) for n in ("single", "multi", "bare")])
-    out = synth.root / "converted"
-    assert cli.main(["convert-config", str(old), str(out)]) == 0
-    written = capsys.readouterr().out.split()
-    assert written == [str(out / f"{n}.toml") for n in ("single", "multi", "bare")]
-    text = (out / "multi.toml").read_text()
-    assert "schema = 1" in text and '"../pose1_short.toml"' in text and str(synth.root) not in text.split("\n", 2)[2]
-    assert cli.main(["convert-config", str(old), str(out)]) == 1                 # no silent overwrite
-    assert cli.main(["convert-config", str(old), str(out), "--force"]) == 0
-    monkeypatch.chdir(tmp_path)
-    for n in ("single", "multi", "bare"):
-        (cfg,) = read_config(out / f"{n}.toml")
-        assert_same(make_ds(n), Dataset(cfg))
-
-
-def test_convert_needs_readable_prep(synth, tmp_path, monkeypatch, caplog):
-    """Whether prep holds mask_idx decides the [correction] table: an unreadable prep must not be guessed."""
-    monkeypatch.chdir(synth.root)
-    old = tmp_path / "old.toml"
-    entry = dict(_relative_legacy(synth.specs["multi"].cfg, synth.root), prep="elsewhere/prep_multi.npz")
-    _write_legacy(old, [entry])
-    with pytest.raises(ConfigError, match=r"\(multi\): cannot open prep .*elsewhere/prep_multi.npz.*--allow-missing"):
-        convert_legacy_file(old, tmp_path / "out")
-    assert cli.main(["convert-config", str(old), str(tmp_path / "out")]) == 1
-    assert not (tmp_path / "out" / "multi.toml").exists()
-    with caplog.at_level(logging.WARNING, "stemview"):
-        (p,) = convert_legacy_file(old, tmp_path / "out", allow_missing=True)
-    text = p.read_text()
-    assert "# WARNING: cannot open prep" in text and "mask_idx" not in tomllib.loads(text)["correction"]
-    assert "cannot open prep" in caplog.text
-    (cfg,) = read_config(p)
-    assert not isinstance(cfg, ConfigError)
-
-
+# --------------------------------------------------------------------------- dicts
 def test_mask_idx_must_match_mask(synth, tmp_path):
     p = tmp_path / "prep_bad.npz"
     mpix = np.flatnonzero(synth.mask.ravel())
     np.savez(p, mask=synth.mask, stop=synth.stop, centre=synth.CENTRE, mask_idx=np.r_[mpix[1:], 7])
     with pytest.raises(ConfigError, match=r"correction: mask_idx \(\d+ pixels\) and mask \(\d+ pixels\) do not "):
-        Dataset(dict(copy.deepcopy(synth.specs["multi"].cfg), prep=str(p)))
+        Dataset(synth.specs["multi"].variant(correction=dict(mask=f"{p}:mask", mask_idx=f"{p}:mask_idx")).cfg)
 
 
-def test_convert_far_paths_stay_absolute(synth, tmp_path):
-    from stemview.config import legacy_to_v1
-    v1 = legacy_to_v1(synth.specs["bare"].cfg, rel_to="/")                     # no common dir below the root
-    assert v1["source"]["poses"] == [str(synth.tomls[(0, "short")])]
-    assert v1["correction"]["mask"] == f"{synth.files['prep']}:mask" and "mask_idx" not in v1["correction"]
+def test_portable_paths():
+    assert portable("/a/b/data/x.npy", "/a/b/cfg") == "../data/x.npy"
+    assert portable("/a/x.npy", "/b/cfg") == "/a/x.npy"                          # nothing in common below the root
 
 
-def test_legacy_file_loads_with_warning_and_isolation(synth, make_ds, tmp_path, monkeypatch, caplog):
-    good = copy.deepcopy(synth.specs["single"].cfg)
-    bad = dict(copy.deepcopy(good), id="bad", layer=[dict(id="x", file="a.npz", key="k", cmap="jet")])
+def test_dataset_tables_of_old_versions_say_what_to_do(tmp_path):
     p = tmp_path / "old.toml"
-    _write_legacy(p, [bad, good])
-    with caplog.at_level(logging.WARNING, "stemview"):
-        res = read_config(p)
-    assert "deprecated" in caplog.text and "convert-config" in caplog.text
-    assert isinstance(res[0], ConfigError) and str(res[0]) == f"{p} [[dataset]] #1 (bad): layer[0].name: Field required"
-    assert "unknown colormap 'jet', using gray" in caplog.text                 # legacy: tolerated, as the client did
-    assert_same(make_ds("single"), Dataset(res[1]))
+    p.write_text('[[dataset]]\nid = "a"\nposes = ["x.toml"]\n')
+    (e,) = read_config(p)
+    assert isinstance(e, ConfigError) and "convert-config" in str(e) and "\n" not in str(e)
 
 
 def test_as_config_accepts_dicts(synth):
-    cfg = as_config(copy.deepcopy(synth.specs["multi"].cfg))
+    cfg = as_config(synth.specs["multi"].cfg)
     assert cfg.id == "multi" and cfg.origin == "dataset 'multi'" and len(cfg.source.poses) == 2
     assert as_config(cfg) is cfg
     v1 = as_config({"schema": 1, "id": "v", "source": {"poses": ["x.toml"]}})
     assert v1.source.poses == [os.path.join(os.getcwd(), "x.toml")]
-    with pytest.raises(ConfigError, match="dataset 'q': source.poses"):
-        as_config({"id": "q"})
-    with pytest.raises(ConfigError, match="dataset 'q': source.poses: Input should be a valid list"):
-        as_config({"id": "q", "poses": "x.toml"})
-    with pytest.raises(ConfigError, match="dataset 'q': "):
-        as_config({"id": "q", "poses": ["x.toml"], "prep": 3})
+    for bad, msg in ((dict(id="q"), "schema: Field required"), (dict(schema=1, id="q"), "source: Field required"),
+                     (dict(schema=1, id="q", source=dict(poses="x.toml")), "source.poses: Input should be a valid list")):
+        with pytest.raises(ConfigError, match=f"dataset 'q': {msg}"):
+            as_config(bad)
 
 
 # --------------------------------------------------------------------------- CLI

@@ -1,4 +1,4 @@
-"""Helpers for the M1 tests (synthetic raw_csr files of any detector size). Imported by test modules directly
+"""Synthetic raw_csr files of any detector size. Imported by test modules directly
 (pytest puts tests/ on sys.path), so they do not depend on conftest.py."""
 from __future__ import annotations
 

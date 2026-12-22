@@ -63,7 +63,7 @@ If the user did not say where the data is, ask. Then look (do not read whole fil
 | another raw binary file whose layout the user knows | `frames` | the file, with `dtype`, `sig`, `offset`, `gap` |
 | a TOML with `[params] filetype = "raw_csr"` next to binary files | `raw_csr` | that TOML |
 | a TOML with `schema = 1` | it already is a stemview config | go to step 5 |
-| a TOML with `[[dataset]]` tables | legacy stemview config | `stemview convert-config OLD.toml configs/`, then step 5 |
+| a TOML with `[[dataset]]` tables | config of stemview 0.1 | not read any more: write a new one (step 4) |
 | anything else (`.dm4`, `.blo`, `.tpx3`, MIB raw mode, ...) | not supported | stop and tell the user it has to be converted to HDF5 or raw_csr first |
 
 Several acquisitions of the *same* area (a tilt series to be aligned and summed) go into one config as several

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-from m1_helpers import random_volume, shift_image, write_raw_csr
+from helpers import random_volume, shift_image, write_raw_csr
 from stemview.core import (Calibration, Correction, Stack, VirtualCache, electron_wavelength_pm, inv_nm_to_mrad,
                            mrad_to_inv_nm)
 from stemview.core.cache import default_cache_dir
