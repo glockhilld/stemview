@@ -1,7 +1,7 @@
 {
   "name": "stemview-frontend",
   "private": true,
-  "version": "0.3.1",
+  "version": "0.4.0",
   "type": "module",
   "description": "stemview browser client (Svelte 5 + WebGL2); built into src/stemview/web/",
   "scripts": {

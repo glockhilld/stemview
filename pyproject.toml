@@ -1,6 +1,6 @@
 [project]
 name = "stemview"
-version = "0.3.1"
+version = "0.4.0"
 description = "Live browser viewer for 4D-STEM data, sparse or dense: diffraction patterns on hover, ROI sums, virtual detectors, strain overlays"
 readme = "README.md"
 license = "MIT"

@@ -29,13 +29,13 @@ fallback below. Node.js is **not** needed: the release wheel contains the built 
 ## 2. Install
 
 ```bash
-uv tool install "stemview[hdf5] @ https://github.com/glockhilld/stemview/releases/download/v0.3.1/stemview-0.3.1-py3-none-any.whl"
+uv tool install "stemview[hdf5] @ https://github.com/glockhilld/stemview/releases/download/v0.4.0/stemview-0.4.0-py3-none-any.whl"
 ```
 
-This is the wheel of release 0.3.1; newer ones are listed at <https://github.com/glockhilld/stemview/releases>
+This is the wheel of release 0.4.0; newer ones are listed at <https://github.com/glockhilld/stemview/releases>
 (same command with the newer wheel's URL, add `--reinstall` to upgrade).
 
-- Without uv: `python3 -m venv ~/.venvs/stemview && ~/.venvs/stemview/bin/pip install "stemview[hdf5] @ https://github.com/glockhilld/stemview/releases/download/v0.3.1/stemview-0.3.1-py3-none-any.whl"`,
+- Without uv: `python3 -m venv ~/.venvs/stemview && ~/.venvs/stemview/bin/pip install "stemview[hdf5] @ https://github.com/glockhilld/stemview/releases/download/v0.4.0/stemview-0.4.0-py3-none-any.whl"`,
   then use `~/.venvs/stemview/bin/stemview`.
 - From source instead (unreleased changes; this builds the web client and needs Node.js / npm):
   `uv tool install "stemview[hdf5] @ git+https://github.com/glockhilld/stemview.git"`, or `uv tool install '.[hdf5]'`

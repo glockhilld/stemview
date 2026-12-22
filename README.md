@@ -36,7 +36,7 @@ Requires Python 3.11 or newer. The wheels attached to the [releases](https://git
 contain the built web client, so installing one needs nothing else:
 
 ```bash
-uv tool install "stemview[hdf5] @ https://github.com/glockhilld/stemview/releases/download/v0.3.1/stemview-0.3.1-py3-none-any.whl"
+uv tool install "stemview[hdf5] @ https://github.com/glockhilld/stemview/releases/download/v0.4.0/stemview-0.4.0-py3-none-any.whl"
 ```
 
 (`[hdf5]` adds the HDF5 / EMD reader; with pip, the same requirement string in a virtual environment.)

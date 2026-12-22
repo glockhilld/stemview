@@ -22,7 +22,7 @@ Every route answers 403 unless the `Host` header names this server (loopback nam
 
 | Route | Returns |
 |---|---|
-| `GET /api/v1/info` | `{"name": "stemview", "version": "0.3.1", "protocol": 1, "readers": [...], "plugins": [...]}` (installed reader and plugin type names, sorted) |
+| `GET /api/v1/info` | `{"name": "stemview", "version": "0.4.0", "protocol": 1, "readers": [...], "plugins": [...]}` (installed reader and plugin type names, sorted) |
 | `GET /api/v1/datasets/` | `[meta, ...]` (below) |
 | `GET /api/v1/datasets/{id}/layers/{layer}` | float32 little-endian image, headers `X-Shape: [ny, nx]`, `X-Range: [lo, hi]` (0.5 / 99.5 percentile of finite values) |
 | `GET /api/v1/datasets/{id}/detector` | float32 mean pattern (`sy*sx`; a sum) followed by uint8 mask codes (`sy*sx`; 0 none, 1 inpainted, 2 beam stop), headers `X-Frames`, `X-Fit`, `X-Detectors` (below). The first request may read data |
@@ -127,7 +127,7 @@ Client messages are JSON text frames.
 | direction | op | content |
 |---|---|---|
 | client → | `hello` | `{"op": "hello", "protocol": 1, "accept": ["u2"]}`; optional, but a client that sends it learns about a mismatch early. `accept` (optional) lists the DP value types the client decodes besides `f4` |
-| ← server | `hello` | `{"op": "hello", "protocol": 1, "version": "0.3.1", "accept": ["u2"]}` (the accepted types it may send); on a protocol mismatch the server sends `error` instead and closes with code 4001 |
+| ← server | `hello` | `{"op": "hello", "protocol": 1, "version": "0.4.0", "accept": ["u2"]}` (the accepted types it may send); on a protocol mismatch the server sends `error` instead and closes with code 4001 |
 | client → | `dp` | `{"op": "dp", "rid", "y0", "y1", "x0", "x1", "poses": null \| [k, ...], "inpaint": bool}` (grid rectangle, end-exclusive; clipped to the grid) |
 | ← server | `dp` | header `{"op": "dp", "rid", "y0", "y1", "x0", "x1", "n", "total", "max", "ms", "enc", "nnz"?, "dtype", "result"}`; payload `enc = "sparse"`: `nnz` u32 flat indices then `nnz` values; `"dense"`: `sy*sx` values. Values are `dtype` `"f4"` (float32) or, for a client that accepted it, `"u2"` (uint16): only when every value is a whole number in 0–65535 (DPs without inpainting), so decoding is exact either way. A missing `dtype` means `f4` |
 | client → | `virtual` | `{"op": "virtual", "rid", "det": {...}}` or `"dets": [{...}, ...]` (1–8 detectors, one image each), `"inpaint": bool`, `"preview"?`, `"keep"?`. A new request cancels the running one. `"keep": false`: no session layer is made of the images (default: one each) |
