@@ -4,16 +4,10 @@ import tomllib
 import numpy as np
 import pytest
 
-from stemview.data import Dataset, load_config, open_csr
+from stemview.data import Dataset, open_csr
 
-SIG = 512                                   # synthetic detector size (conftest); stemview.data has no SIG since M1
+SIG = 512                                   # synthetic detector size (conftest)
 NPIX = SIG * SIG
-
-
-def test_no_detector_size_constant():
-    # M1: the detector size comes from the readers; the module constants SIG / NPIX were removed
-    import stemview.data
-    assert not hasattr(stemview.data, "SIG") and not hasattr(stemview.data, "NPIX")
 
 
 @pytest.mark.parametrize("k", [0, 1])
@@ -59,12 +53,11 @@ def _write_bad_toml(synth, tmp_path, nav=(6, 9), sig=(512, 512)):
 
 
 def test_pointer_length_mismatch_raises(synth, tmp_path):
-    with pytest.raises(ValueError, match="inconsistent CSR"):              # M1: was an AssertionError
+    with pytest.raises(ValueError, match="inconsistent CSR"):
         open_csr(_write_bad_toml(synth, tmp_path, nav=(5, 9)))
 
 
 def test_non_512_signal_accepted(synth, tmp_path):
-    # M1: any detector size is accepted (was: AssertionError for anything but 512x512)
     from stemview.readers.raw_csr import open_raw_csr
     p = _write_bad_toml(synth, tmp_path, sig=(256, 256))
     nav, ptr, idx, val = open_csr(p)
@@ -74,7 +67,7 @@ def test_non_512_signal_accepted(synth, tmp_path):
 def test_dataset_short_vs_full_pointer_same_results(synth, make_ds):
     spec = synth.specs["single"]
     a = make_ds(spec)
-    b = make_ds(spec.variant(poses=[str(synth.tomls[(0, "short")])]))
+    b = make_ds(spec.variant(source=dict(poses=[str(synth.tomls[(0, "short")])])))
     for rect in [(0, 1, 0, 1), (3, 4, 4, 5), (0, 6, 0, 9), (2, 5, 1, 7)]:
         for inp in (True, False):
             da, na = a.dp(*rect, inpaint=inp)
@@ -82,18 +75,6 @@ def test_dataset_short_vs_full_pointer_same_results(synth, make_ds):
             assert na == nb and np.array_equal(da, db)
     w = np.random.default_rng(0).random((SIG, SIG)).astype(np.float32)
     assert np.array_equal(a.virtual(w), b.virtual(w))
-
-
-def test_load_config(tmp_path):
-    p = tmp_path / "datasets.toml"
-    p.write_text('[[dataset]]\nid = "a"\nposes = ["x.toml"]\n\n[[dataset.layer]]\nid = "t"\nkey = "total"\n\n'
-                 '[[dataset]]\nid = "b"\nposes = ["y.toml", "z.toml"]\ngrid = [0, 5, 1, 9]\n')
-    cfg = load_config(p)
-    assert cfg == [dict(id="a", poses=["x.toml"], layer=[dict(id="t", key="total")]),
-                   dict(id="b", poses=["y.toml", "z.toml"], grid=[0, 5, 1, 9])]
-    q = tmp_path / "empty.toml"
-    q.write_text('title = "nothing"\n')
-    assert load_config(q) == []
 
 
 def test_dataset_constructor_type(make_ds):

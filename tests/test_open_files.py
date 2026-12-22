@@ -7,7 +7,7 @@ import h5py
 import numpy as np
 import pytest
 
-from m1_helpers import write_raw_csr
+from helpers import write_raw_csr
 from stemview import cli, headless
 from stemview.config import ConfigError, read_config
 from stemview.data import Dataset

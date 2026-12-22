@@ -458,7 +458,7 @@ def test_virtual_multi_disk_cache(make_ds, tmp_path):
     (fh, fp), (f0, p0) = again[0], first[-1]
     assert fp == p0 and fh["ranges"] == f0["ranges"] and fh["names"] == f0["names"] and fh["k"] == 2
     assert all(lid in ds.layers for lid in fh["layers"])
-    _, single = once(dets[:1])                                              # single images keep the M1 format
+    _, single = once(dets[:1])                                              # single images are stored (ny, nx)
     files = {p.name: np.load(p).shape for p in (tmp_path / "cache").glob("*.npy")}
     assert sorted(files.values()) == [(2, 6, 9), (6, 9)]
 

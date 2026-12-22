@@ -1,4 +1,4 @@
-"""python -m stemview serve CONFIG [CONFIG ...] [options]  /  python -m stemview convert-config OLD.toml OUTDIR"""
+"""python -m stemview serve CONFIG [CONFIG ...] [options]"""
 import sys
 
 from .cli import main

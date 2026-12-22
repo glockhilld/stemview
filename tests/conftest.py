@@ -69,19 +69,25 @@ class Spec:
         """pose-k scan coordinates of grid position (gy, gx) (may be out of range)."""
         return gy + self.grid[0] - int(self.scan_shifts[k][0]), gx + self.grid[2] - int(self.scan_shifts[k][1])
 
-    def variant(self, name=None, **cfg_updates):
+    def variant(self, name=None, **tables):
+        """A copy with keys of some config tables changed (None removes a key); `plugin` means the first [[plugin]]."""
         cfg = copy.deepcopy(self.cfg)
-        cfg.update(cfg_updates)
+        for table, keys in tables.items():
+            t = cfg["plugin"][0] if table == "plugin" else cfg.setdefault(table, {})
+            t.update(keys)
+            for k in [k for k, v in t.items() if v is None]:
+                del t[k]
         if name:
             cfg["id"] = name
         s = Spec(name or self.name, cfg, list(self.pose_ids), self.scan_shifts.copy(), self.dp_offsets.copy(),
-                 self.grid, bool(cfg.get("laplace")))
-        if "dp_offsets" in cfg_updates:
-            s.dp_offsets = np.array(cfg_updates["dp_offsets"], int)
-        if "scan_shifts" in cfg_updates:
-            s.scan_shifts = np.array(cfg_updates["scan_shifts"], int)
-        if "grid" in cfg_updates:
-            s.grid = tuple(cfg_updates["grid"])
+                 self.grid, "inpaint" in cfg.get("correction", {}))
+        align = tables.get("align", {})
+        if "dp_offsets" in align:
+            s.dp_offsets = np.array(align["dp_offsets"], int)
+        if "scan_shifts" in align:
+            s.scan_shifts = np.array(align["scan_shifts"], int)
+        if "grid" in align:
+            s.grid = tuple(align["grid"])
         return s
 
 
@@ -167,11 +173,9 @@ class Synth:
         """Virtual image on the grid.
 
         semantics="dp":   sum(dp-style frame * weight): inpaint in the pose frame, then align (what dp() shows).
-        semantics="code": what Dataset.virtual computes (since M1): inpaint (inpaint=True and W) or zero
+        semantics="code": what Dataset.virtual computes: inpaint (inpaint=True and W) or zero
                           (otherwise) the mask in each pose's own detector frame, then align. With inpaint=True
                           and W this is "dp"; it differs from "dp" only in zeroing the mask when inpainting is off.
-                          (Before M1 virtual() aligned first and corrected in frame-0 coordinates, which differed
-                          from what dp() shows for nonzero dp_offsets.)
         """
         w = np.asarray(weight, np.float64).ravel()
         img = np.zeros(spec.shape, np.float64)
@@ -377,23 +381,29 @@ def _build(root: Path) -> Synth:
     np.save(f["spot_ref"], s.spot_ref)
 
     # ---- dataset configs
+    prep, prep_multi = str(f["prep"]), str(f["prep_multi"])
     single = dict(
-        id="single", name="single pose", poses=[str(tomls[(0, "full")])], mrad_per_px=0.44,
-        prep=str(f["prep"]), laplace=str(f["W"]), pacbed=str(f["pacbed"]),
-        layer=[dict(id="total", name="total counts", file=str(f["pacbed"]), key="total"),
-               dict(id="stack1", name="stack slice 1", file=str(f["stack"]), key="stack", index=1,
-                    group="extra", cmap="viridis", symmetric=True, unit="nm")])
+        schema=1, id="single", name="single pose", source=dict(poses=[str(tomls[(0, "full")])]),
+        calib=dict(centre=f"{prep}:centre", k_per_px=0.44),
+        correction=dict(mask=f"{prep}:mask", beam_stop=f"{prep}:stop", inpaint=str(f["W"]), pacbed=f"{f['pacbed']}:pacbed_sum"),
+        layer=[dict(id="total", name="total counts", array=f"{f['pacbed']}:total"),
+               dict(id="stack1", name="stack slice 1", array=f"{f['stack']}:stack[1]", group="extra", cmap="viridis",
+                    symmetric=True, unit="nm")])
     s.specs["single"] = Spec("single", single, [0], np.zeros((1, 2), int), np.zeros((1, 2), int),
                              (0, NAV[0][0], 0, NAV[0][1]), True)
+    align = dict(scan_shifts=[[0, 0], [2, 3]], dp_offsets=[[0, 0], [1, -2]], grid=[1, 7, 1, 10])
     multi = dict(
-        id="multi", name="two poses merged", poses=[str(tomls[(0, "full")]), str(tomls[(1, "short")])],
-        scan_shifts=[[0, 0], [2, 3]], dp_offsets=[[0, 0], [1, -2]], grid=[1, 7, 1, 10], mrad_per_px=0.5,
-        prep=str(f["prep_multi"]), laplace=str(f["W_shuffled"]), centre_from=str(f["centre"]),
-        pose_pacbeds=[str(p) for p in f["pose_pacbeds"]], spotfit=str(f["spotfit"]),
-        spot_ref=str(f["spot_ref"]), strain=str(f["strain"]), spot_r=6, annulus=[8, 11])
-    s.specs["multi"] = Spec("multi", multi, [0, 1], np.array(multi["scan_shifts"]), np.array(multi["dp_offsets"]),
-                            tuple(multi["grid"]), True)
-    bare = dict(id="bare", poses=[str(tomls[(0, "short")])], prep=str(f["prep"]))
+        schema=1, id="multi", name="two poses merged",
+        source=dict(poses=[str(tomls[(0, "full")]), str(tomls[(1, "short")])]), align=align,
+        calib=dict(centre=f"{f['centre']}:centre", k_per_px=0.5),
+        correction=dict(mask=f"{prep_multi}:mask", beam_stop=f"{prep_multi}:stop", mask_idx=f"{prep_multi}:mask_idx",
+                        inpaint=str(f["W_shuffled"]), pacbed=[f"{p}:pacbed_sum" for p in f["pose_pacbeds"]]),
+        plugin=[dict(type="spot_strain", spotfit=str(f["spotfit"]), spot_ref=str(f["spot_ref"]),
+                     strain=str(f["strain"]), spot_r=6, annulus=[8, 11])])
+    s.specs["multi"] = Spec("multi", multi, [0, 1], np.array(align["scan_shifts"]), np.array(align["dp_offsets"]),
+                            tuple(align["grid"]), True)
+    bare = dict(schema=1, id="bare", source=dict(poses=[str(tomls[(0, "short")])]),
+                calib=dict(centre=f"{prep}:centre"), correction=dict(mask=f"{prep}:mask", beam_stop=f"{prep}:stop"))
     s.specs["bare"] = Spec("bare", bare, [0], np.zeros((1, 2), int), np.zeros((1, 2), int),
                            (0, NAV[0][0], 0, NAV[0][1]), False)
     return s

@@ -6,7 +6,7 @@ import numpy as np
 
 from stemview.data import Layer
 
-SIG = 512                                   # synthetic detector size (conftest); stemview.data has no SIG since M1
+SIG = 512                                   # synthetic detector size (conftest)
 
 STRAIN_LAYERS = ["exx", "eyy", "exy", "rot", "sig_exx", "sig_eyy", "resid"]
 ALL_GROUPS = [dict(id="fitted disks", visible=True), dict(id="bg annulus", visible=False),
@@ -71,17 +71,17 @@ def test_meta_spots_without_spot_ref_or_use(synth, make_ds):
     st = {k: v for k, v in synth.strain.items() if k != "use"}
     p = synth.root / "strain_nouse.npz"
     np.savez(p, **st)
-    ds = make_ds(spec.variant(spot_ref=None, strain=str(p)))
+    ds = make_ds(spec.variant(plugin=dict(spot_ref=None, strain=str(p))))
     m = ds.meta()
     assert m["detectors"] == [] and m["overlay_groups"] == ALL_GROUPS
     assert [(q["cy"], q["cx"]) for q in ds.static_overlay()] == [tuple(r) for r in st["p_ref"].tolist()]
-    ds = make_ds(spec.variant(strain=str(p)))                        # spot_ref, but no `use`: all spot_ref points
+    ds = make_ds(spec.variant(plugin=dict(strain=str(p))))                        # spot_ref, but no `use`: all spot_ref points
     assert ds.meta()["detectors"] == [dict(name="spots", det=dict(kind="spots", points=synth.spot_ref.tolist(),
                                                                   r=6.0))]
 
 
 def test_meta_spotfit_without_strain(synth, make_ds):
-    ds = make_ds(synth.specs["multi"].variant(strain=None))
+    ds = make_ds(synth.specs["multi"].variant(plugin=dict(strain=None)))
     m = ds.meta()
     assert m["overlay_groups"] == [g for g in ALL_GROUPS if g["id"] in ("fitted disks", "bg annulus", "labels",
                                                                          "reference spots")]
@@ -147,7 +147,7 @@ def test_optional_strain_layers_absent(synth, make_ds):
     st = {k: v for k, v in synth.strain.items() if k not in ("sig_exx", "sig_eyy", "resid")}
     p = synth.root / "strain_min.npz"
     np.savez(p, **st)
-    ds = make_ds(synth.specs["multi"].variant(strain=str(p), spotfit=None))
+    ds = make_ds(synth.specs["multi"].variant(plugin=dict(strain=str(p), spotfit=None)))
     assert list(ds.layers) == ["exx", "eyy", "exy", "rot"]
 
 

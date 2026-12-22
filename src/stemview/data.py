@@ -16,7 +16,7 @@ import threading
 import numpy as np
 import scipy.sparse as sp
 
-from .config import ConfigError, DatasetConfig, as_config, load_array, read_legacy
+from .config import ConfigError, DatasetConfig, as_config, load_array
 from .core import Calibration, Correction, Stack
 from .core.cache import data_fingerprint
 from .layers import Layer
@@ -27,7 +27,7 @@ from .protocol import jsonable
 from .readers import open_reader
 from .readers.raw_csr import RawCSRReader
 
-__all__ = ["Dataset", "Layer", "load_config", "open_csr"]
+__all__ = ["Dataset", "Layer", "open_csr"]
 log = logging.getLogger("stemview")
 CACHE_VERSION = 2                  # bump when a cached virtual image could differ (2: dense data in float64)
 
@@ -38,14 +38,9 @@ def open_csr(toml_path):
     return r.nav_shape, r.ptr, r.idx, r.val
 
 
-def load_config(path):
-    """The [[dataset]] tables of a pre-v1 config (config.read_config loads any config)."""
-    return read_legacy(path)
-
-
 class Dataset:
     def __init__(self, cfg: DatasetConfig | dict):
-        """`cfg`: a validated DatasetConfig, or a v1 / legacy dict (relative paths: working directory)."""
+        """`cfg`: a validated DatasetConfig, or a v1 dict (relative paths: working directory)."""
         self.cfg = cfg = as_config(cfg)
         self.id, self.name = cfg.id, cfg.label
         where = cfg.where

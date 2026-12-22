@@ -95,7 +95,7 @@ No linter is configured; match the surrounding style (line length ≤ 120, compa
 |---|---|
 | `src/stemview/cli.py` | argparse CLI; heavy imports are deferred so `--help` / `--version` stay fast |
 | `src/stemview/headless.py`, `render.py` | agent / script API behind `info`, `schema`, `dp`, `layer`, `virtual`; PNG writer (numpy + zlib) |
-| `src/stemview/config.py` | config format v1 (pydantic), array references, legacy conversion |
+| `src/stemview/config.py` | config format v1 (pydantic), array references, TOML writer |
 | `src/stemview/data.py` | `Dataset` = readers + `core/` stack, correction, calibration + layers + plugins |
 | `src/stemview/overview.py` | mean pattern, bright-field disk fit, presets (`Dataset.overview()`, computed on first use) |
 | `src/stemview/readers/` | `Reader` protocol, `raw_csr.py`, `hdf5.py`, `frames.py` (dense flat files, mapped), `formats.py` (NPY, EMPAD, MIB, raw: layouts and scan shape); registry via entry points `stemview.readers` |
@@ -106,7 +106,7 @@ No linter is configured; match the surrounding style (line length ≤ 120, compa
 | `src/stemview/daemon.py` | `serve --detach`, `stop`, `status` (pid / log files) |
 | `frontend/` | Svelte 5 + TS client ([`docs/frontend.md`](docs/frontend.md)) |
 | `desktop/` | Tauri v2 shell ([`desktop/README.md`](desktop/README.md)) |
-| `tests/` | `conftest.py` (512×512 synthetic stack + numpy references), `m1_helpers.py` (small raw_csr writers) |
+| `tests/` | `conftest.py` (512×512 synthetic stack + numpy references), `helpers.py` (small raw_csr writers) |
 
 ### Invariants
 

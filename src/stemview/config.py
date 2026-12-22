@@ -13,8 +13,7 @@
 
 Paths are relative to the directory of the TOML file. Arrays are referenced as "file.npz:key", "file.npz:key[i]",
 "file.npy" or "file.npy[i]" (an .npz holding a single array needs no key), or written inline where that makes
-sense (centre = [255.5, 256.5]). Pre-v1 configs ([[dataset]] tables, paths relative to the working directory)
-are converted on load (legacy_to_v1) or once and for all with `stemview convert-config`.
+sense (centre = [255.5, 256.5]).
 """
 from __future__ import annotations
 
@@ -281,88 +280,6 @@ def parse_v1(data: dict, origin: str, base) -> DatasetConfig:
     return cfg
 
 
-# --------------------------------------------------------------------------- legacy ([[dataset]]) configs
-def portable(path: str, rel_to) -> str:
-    """Absolute path, or relative to `rel_to` if both share a directory below the file-system root."""
-    p = os.path.abspath(path)
-    if rel_to is None:
-        return p
-    r = os.path.abspath(rel_to)
-    try:
-        common = os.path.commonpath([p, r])
-    except ValueError:                          # different drives
-        return p
-    return p if os.path.dirname(common) == common else os.path.relpath(p, r)
-
-
-def legacy_to_v1(entry: dict, rel_to=None) -> dict:
-    """One pre-v1 [[dataset]] table -> v1 dict. Legacy paths are relative to the working directory; they become
-    absolute, or relative to `rel_to` (the directory the v1 file will live in) where that is sensible."""
-    g = lambda k: entry.get(k) or None                       # noqa: E731  (legacy treats "" / None as absent)
-    pth = lambda p: portable(str(p), rel_to)                 # noqa: E731
-    ref = lambda p, key, index=None: pth(p) + f":{key}" + (f"[{index}]" if index is not None else "")  # noqa
-    out = {"schema": 1, "id": entry.get("id")}
-    if "name" in entry:
-        out["name"] = entry["name"]
-    poses = entry.get("poses")
-    out["source"] = {"reader": "raw_csr", "poses": [pth(p) for p in poses] if isinstance(poses, list) else poses}
-    align = {k: entry[k] for k in ("scan_shifts", "dp_offsets", "grid") if g(k) is not None}
-    if align:
-        out["align"] = align
-    calib = {}
-    if g("centre_from") or g("prep"):
-        calib["centre"] = ref(g("centre_from") or g("prep"), "centre")
-    if g("mrad_per_px"):
-        calib.update(k_per_px=float(entry["mrad_per_px"]), k_unit="mrad")
-    if calib:
-        out["calib"] = calib
-    corr = {}
-    if g("prep"):
-        corr.update(mask=ref(entry["prep"], "mask"), beam_stop=ref(entry["prep"], "stop"))
-        if "mask_idx" in (prep_keys(entry["prep"]) or ()):      # unreadable: loading the mask reports it
-            corr["mask_idx"] = ref(entry["prep"], "mask_idx")
-    if g("laplace"):
-        corr["inpaint"] = pth(entry["laplace"])
-    if g("pose_pacbeds"):
-        corr["pacbed"] = [ref(p, "pacbed_sum") for p in entry["pose_pacbeds"]]
-    elif g("pacbed"):
-        corr["pacbed"] = ref(entry["pacbed"], "pacbed_sum")
-    if corr:
-        out["correction"] = corr
-    layers = []
-    for lay in entry.get("layer") or []:
-        d = {k: lay[k] for k in ("id", "name", "cmap", "group", "symmetric", "unit") if k in lay}
-        if d.get("cmap") not in (None, *CMAPS):                 # the client shows unknown colormaps as gray
-            log.warning("layer %r: unknown colormap %r, using gray", d.get("id"), d.pop("cmap"))
-        if "file" in lay and "key" in lay:
-            idx = lay.get("index")
-            d["array"] = ref(lay["file"], lay["key"],
-                             None if idx is None else ", ".join(map(str, idx)) if isinstance(idx, list) else idx)
-        layers.append(d)
-    if layers:
-        out["layer"] = layers
-    plug = {k: pth(entry[k]) for k in ("spotfit", "spot_ref", "strain") if g(k)}
-    plug.update({k: entry[k] for k in ("spot_r", "annulus") if entry.get(k) is not None})
-    if plug:
-        out["plugin"] = [{"type": "spot_strain", **plug}]
-    return out
-
-
-def prep_keys(path):
-    """Array names in a legacy prep .npz, or None if it cannot be opened."""
-    try:
-        with np.load(path) as z:
-            return list(z.files)
-    except (OSError, ValueError, zipfile.BadZipFile):
-        return None
-
-
-def read_legacy(path) -> list[dict]:
-    """The raw [[dataset]] tables of a pre-v1 config."""
-    cfg = tomllib.loads(Path(path).read_text())
-    return cfg.get("dataset", [])
-
-
 # --------------------------------------------------------------------------- loading
 def toml_kind(path) -> str | None:
     """"config", "raw_csr" (a descriptor: a data file), None (some other TOML) or "broken"."""
@@ -401,38 +318,17 @@ def read_config(path, options=None) -> list[DatasetConfig | ConfigError]:
             return [parse_v1(data, str(path), path.parent)]
         except ConfigError as e:
             return [e]
-    entries = data.get("dataset")
-    if not isinstance(entries, list) or not all(isinstance(c, dict) for c in entries):
-        return [ConfigError(f"{path}: 'dataset' must be an array of tables ([[dataset]])")]
-    log.warning("%s: [[dataset]] configs are deprecated; convert with `stemview convert-config %s DIR/` "
-                "(note: their relative paths are relative to the working directory)", path, path)
-    out = []
-    for i, c in enumerate(entries, 1):
-        origin = f"{path} [[dataset]] #{i}" + (f" ({c['id']})" if isinstance(c.get("id"), str) else "")
-        try:
-            out.append(_from_legacy(c, origin))
-        except ConfigError as e:
-            out.append(e)
-    return out
+    return [ConfigError(f"{path}: [[dataset]] tables (stemview 0.1) are not read any more; convert the file once with "
+                        "`stemview convert-config` of stemview 0.3.1")]
 
 
 def as_config(cfg) -> DatasetConfig:
-    """DatasetConfig, a v1 dict or a legacy [[dataset]] dict (paths relative to the working directory)."""
+    """A DatasetConfig, or a v1 dict (paths relative to the working directory)."""
     if isinstance(cfg, DatasetConfig):
         return cfg
     if not isinstance(cfg, dict):
         raise TypeError(f"expected a DatasetConfig or dict, got {type(cfg).__name__}")
-    if "schema" in cfg:
-        return parse_v1(cfg, f"dataset {cfg.get('id')!r}", os.getcwd())
-    return _from_legacy(cfg, f"dataset {cfg.get('id')!r}")
-
-
-def _from_legacy(entry, origin) -> DatasetConfig:
-    try:
-        v1 = legacy_to_v1(entry)
-    except (TypeError, ValueError, AttributeError) as e:      # e.g. a number where a path belongs
-        raise ConfigError(f"{origin}: {e}") from None
-    return parse_v1(v1, origin, os.getcwd())
+    return parse_v1(cfg, f"dataset {cfg.get('id')!r}", os.getcwd())
 
 
 def load_array(ref, where: str, mmap=False) -> np.ndarray:
@@ -462,7 +358,18 @@ def load_array(ref, where: str, mmap=False) -> np.ndarray:
         raise ConfigError(f"{where}: cannot read {ref}: {e}") from None
 
 
-# --------------------------------------------------------------------------- writing (convert-config)
+# --------------------------------------------------------------------------- writing (stemview init)
+def portable(path: str, rel_to) -> str:
+    """Absolute path, or relative to `rel_to` if both share a directory below the file-system root."""
+    p = os.path.abspath(path)
+    r = os.path.abspath(rel_to)
+    try:
+        common = os.path.commonpath([p, r])
+    except ValueError:                          # different drives
+        return p
+    return p if os.path.dirname(common) == common else os.path.relpath(p, r)
+
+
 def _toml_value(v) -> str:
     if isinstance(v, bool):
         return "true" if v else "false"
@@ -503,46 +410,3 @@ def dump_toml(d: dict) -> str:
             for x in v:
                 lines += ["", f"[[{k}]]"] + [f"{kk} = {_toml_value(vv)}" for kk, vv in x.items()]
     return "\n".join(lines) + "\n"
-
-
-def convert_legacy_file(old, outdir, force=False, allow_missing=False) -> list[Path]:
-    """Write one v1 file per [[dataset]] of `old` into `outdir` (validated by parsing it back).
-
-    A legacy prep .npz may hold `mask_idx`, the row order of the inpainting operator W; whether it does decides
-    the v1 [correction] table, so a prep that cannot be opened is an error unless `allow_missing` (then the file
-    carries a warning and assumes W rows follow np.flatnonzero(mask), as legacy did without mask_idx)."""
-    old, outdir = Path(old), Path(outdir)
-    try:
-        entries = read_legacy(old)
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
-        raise ConfigError(f"{old}: cannot read: {e}") from None
-    if not entries:
-        raise ConfigError(f"{old}: no [[dataset]] tables to convert")
-    outdir.mkdir(parents=True, exist_ok=True)
-    todo = []
-    for i, entry in enumerate(entries, 1):
-        did = entry.get("id")
-        if not isinstance(did, str) or not did or "/" in did:
-            raise ConfigError(f"{old}: [[dataset]] #{i} needs a string 'id' without '/'")
-        out = outdir / f"{did}.toml"
-        if out.exists() and not force:
-            raise ConfigError(f"{out} exists (use --force to overwrite)")
-        header = (f"# converted from {old.resolve()} by `stemview convert-config`\n"
-                  "# paths are relative to this file's directory\n")
-        prep = entry.get("prep") or None
-        if prep and prep_keys(prep) is None:
-            msg = (f"cannot open prep {os.path.abspath(prep)}, so it is unknown whether it holds mask_idx (the row "
-                   "order of the inpainting operator W)")
-            if not allow_missing:
-                raise ConfigError(f"{old}: [[dataset]] #{i} ({did}): {msg}. Convert where the data is, or pass "
-                                  "--allow-missing and check [correction] by hand")
-            log.warning("%s: %s; W rows are assumed to follow np.flatnonzero(mask)", out, msg)
-            header += (f"#\n# WARNING: {msg}.\n# If it does, add to [correction]:  mask_idx = "
-                       f"\"{portable(prep, outdir)}:mask_idx\"\n# Without it, W rows are taken to follow "
-                       "np.flatnonzero(mask); a W in another order inpaints the wrong pixels.\n")
-        text = header + dump_toml(legacy_to_v1(entry, rel_to=outdir))
-        parse_v1(tomllib.loads(text), str(out), outdir)
-        todo.append((out, text))
-    for out, text in todo:
-        out.write_text(text)
-    return [o for o, _ in todo]

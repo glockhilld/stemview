@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-from m1_helpers import write_raw_csr
+from helpers import write_raw_csr
 from stemview import cli, headless
 from stemview.data import Dataset
 from stemview.overview import disk_detectors, fit_disk

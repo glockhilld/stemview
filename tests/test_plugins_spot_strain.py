@@ -114,7 +114,7 @@ def _variant(synth, make_ds, name, **changes):
             st[k] = v
     p = synth.root / f"strain_{name}.npz"
     np.savez(p, **st)
-    return make_ds(synth.specs["multi"].variant(strain=str(p))), st
+    return make_ds(synth.specs["multi"].variant(plugin=dict(strain=str(p)))), st
 
 
 BOOL_USED = {0, 2}                                           # synth.strain["use"] = [True, False, True]
@@ -216,13 +216,13 @@ def test_zero_counts_skip_the_spot(synth, make_ds, tmp_path):
     sf[2 * NX + 3, 2, 2] = np.nan                                    # N = NaN: none for spot 2 either
     p = tmp_path / "spotfit_zero.npy"
     np.save(p, sf)
-    res = make_ds(synth.specs["multi"].variant(spotfit=str(p))).point(2, 3)
+    res = make_ds(synth.specs["multi"].variant(plugin=dict(spotfit=str(p)))).point(2, 3)
     assert {q["key"] for q in res["prims"]} == {1}
     assert res["tables"][1]["rows"][2]["cells"][2] is None
 
 
 def test_strain_without_spotfit(synth, make_ds):
-    ds = make_ds(synth.specs["multi"].variant(spotfit=None))
+    ds = make_ds(synth.specs["multi"].variant(plugin=dict(spotfit=None)))
     res = ds.point(2, 3)
     assert res["prims"] == [] and [t["title"] for t in res["tables"]] == ["strain at pixel"]
     assert ds.meta()["overlay_groups"] == [dict(id="reference spots", visible=False)]
@@ -261,7 +261,7 @@ def test_region_golden(synth, make_ds, rect):
 
 
 def test_region_without_strain_is_none(synth, make_ds):
-    assert make_ds(synth.specs["multi"].variant(strain=None)).region(0, 6, 0, 9) is None
+    assert make_ds(synth.specs["multi"].variant(plugin=dict(strain=None))).region(0, 6, 0, 9) is None
     assert make_ds("single").region(0, 6, 0, 9) is None and make_ds("single").point(2, 3) is None
 
 
@@ -293,7 +293,7 @@ def test_static_overlay_and_detectors(synth, make_ds):
                                       cx=float(x), shape="plus", key=j) for j, (y, x) in enumerate(synth.spot_ref)])
     assert ds.meta()["detectors"] == [dict(name="strain spots", det=dict(
         kind="spots", points=[synth.strain["p_ref"][0].tolist(), synth.strain["p_ref"][2].tolist()], r=6.0))]
-    ds = make_ds(synth.specs["multi"].variant(spot_ref=None))      # fallback: p_ref
+    ds = make_ds(synth.specs["multi"].variant(plugin=dict(spot_ref=None)))      # fallback: p_ref
     assert [(q["cy"], q["cx"]) for q in ds.static_overlay()] == [tuple(p) for p in synth.strain["p_ref"].tolist()]
 
 
@@ -302,7 +302,7 @@ def test_static_overlay_skips_nonfinite(synth, make_ds, tmp_path):
     ref[1, 0] = np.nan
     p = tmp_path / "spot_ref_nan.npy"
     np.save(p, ref)
-    ds = make_ds(synth.specs["multi"].variant(spot_ref=str(p), strain=None))
+    ds = make_ds(synth.specs["multi"].variant(plugin=dict(spot_ref=str(p), strain=None)))
     assert [q["key"] for q in ds.static_overlay()] == [0, 2]
     assert ds.meta()["detectors"][0]["det"]["points"] == [ref[0].tolist(), ref[2].tolist()]
 
@@ -312,7 +312,7 @@ def test_spot_ref_shape_checked(synth, make_ds, tmp_path):
     p = tmp_path / "spot_ref_bad.npy"
     np.save(p, np.zeros(6))
     with pytest.raises(ConfigError, match=r"plugin\[0\]\.spot_ref: expected \(K, 2\)"):
-        make_ds(synth.specs["multi"].variant(spot_ref=str(p)))
+        make_ds(synth.specs["multi"].variant(plugin=dict(spot_ref=str(p))))
 
 
 def test_layers_unchanged(synth, make_ds):

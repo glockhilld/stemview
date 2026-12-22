@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from m1_helpers import random_volume, write_raw_csr
+from helpers import random_volume, write_raw_csr
 from stemview.readers import Reader, available_readers, open_reader
 from stemview.readers.raw_csr import RawCSRReader, open_raw_csr
 from stemview.readers.testing import check_reader

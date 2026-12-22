@@ -6,7 +6,7 @@ Weight kinds: "dyadic" (k/8 in [-1, 1], every intermediate exactly representable
 import numpy as np
 import pytest
 
-SIG = 512                                   # synthetic detector size (conftest); stemview.data has no SIG since M1
+SIG = 512                                   # synthetic detector size (conftest)
 NPIX = SIG * SIG
 
 RTOL, ATOL = 2e-6, 1e-3
@@ -35,7 +35,7 @@ def _compare(img, ref, kind):
 @pytest.fixture
 def specs(synth):
     s = dict(synth.specs)
-    s["multi0"] = s["multi"].variant("multi0", dp_offsets=[[0, 0], [0, 0]])   # aligned detectors
+    s["multi0"] = s["multi"].variant("multi0", align=dict(dp_offsets=[[0, 0], [0, 0]]))   # aligned detectors
     return s
 
 
@@ -100,28 +100,27 @@ def test_virtual_equals_sum_of_dp_frames(synth, make_ds, specs, name, kind):
 
 
 def test_virtual_multi_with_dp_offsets(synth, make_ds):
-    """M1 fix (this test used to pin the bug): with nonzero dp_offsets virtual() applied the mask after alignment
-    (frame-0 coordinates) while dp() applies it before. Now both correct each pose in its own detector frame; the
-    reference of the old behaviour (align, then correct in frame 0) no longer matches."""
+    """With nonzero dp_offsets the mask applies in each pose's own detector frame, before alignment, as in dp();
+    correcting after alignment (in frame 0) would give another image."""
     spec = synth.specs["multi"]
     w = _weight("dyadic", 4)
     ds = make_ds(spec)
     for inpaint in (True, False):
         img = ds.virtual(w, inpaint)
         assert np.array_equal(img, synth.ref_virtual(spec, w, inpaint, "code").astype(np.float32))
-        old = np.zeros(spec.shape)                                  # pre-M1: align, then correct in frame 0
+        wrong = np.zeros(spec.shape)                                # align, then correct in frame 0
         for gy in range(spec.shape[0]):
             for gx in range(spec.shape[1]):
                 for k in range(spec.n_poses):
                     f = synth.raw(spec.pose_ids[k], *spec.pose_coords(k, gy, gx))
                     if f is not None:
                         a = synth.align(f, spec.dp_offsets[k])
-                        old[gy, gx] += (synth.inpaint(a) if inpaint else synth.zero_mask(a)) @ w.ravel()
-        assert not np.allclose(img, old)
+                        wrong[gy, gx] += (synth.inpaint(a) if inpaint else synth.zero_mask(a)) @ w.ravel()
+        assert not np.allclose(img, wrong)
 
 
 def test_virtual_consistent_with_dp_for_dp_offsets(synth, make_ds):
-    # M1 fix (was a strict xfail): the virtual image is the virtual image of the frames dp() shows
+    # the virtual image is the virtual image of the frames dp() shows
     spec = synth.specs["multi"]
     w = _weight("dyadic", 4)
     img = make_ds(spec).virtual(w, True)
@@ -197,3 +196,15 @@ def test_virtual_cancel_false_completes(make_ds):
     ds = make_ds("single")
     w = _weight("disk")
     assert np.array_equal(ds.virtual(w, True, block=2, cancel=lambda: False), ds.virtual(w, True))
+
+
+@pytest.mark.parametrize("inpaint", [True, False])
+def test_k_detectors_equal_separate_calls(make_ds, inpaint):
+    """Two poses with detector offsets, arbitrary float weights: every image is bit-identical to its own pass."""
+    ds = make_ds("multi")
+    w = np.random.default_rng(4).uniform(-1, 1, (3, SIG, SIG)).astype(np.float32)
+    img = ds.virtual(w, inpaint, block=4)
+    assert img.shape == (3, *ds.shape) and img.dtype == np.float32
+    for k in range(3):
+        assert np.array_equal(img[k], ds.virtual(w[k], inpaint)), k
+    assert np.array_equal(ds.virtual(w.reshape(3, -1), inpaint), img)               # (K, n_sig) is accepted as well

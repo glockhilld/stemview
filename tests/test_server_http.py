@@ -10,7 +10,7 @@ from stemview.data import Layer
 from stemview import server
 from stemview.server import describe, detector_weight, finite_range, pack, warmup
 
-SIG = 512                                   # synthetic detector size (conftest); stemview.data has no SIG since M1
+SIG = 512                                   # synthetic detector size (conftest)
 NPIX = SIG * SIG
 
 
@@ -133,8 +133,7 @@ def test_describe(make_ds):
 @pytest.mark.parametrize("det,label", [({"kind": "ring", "r1": 30}, "ring 0-30 px (0-13 mrad)"),
                                        ({"kind": "disk", "r1": 12}, "disk r 12 px @(250,228)")])
 def test_describe_with_defaulted_keys(make_ds, det, label):
-    # M1 fix (was a strict xfail): describe() required r0 (ring) / cy, cx (disk) although detector_weight
-    # defaults them, so the finished image was lost with a KeyError
+    # describe() needs the defaults that detector_weight fills in (r0; cy, cx)
     assert describe(det, make_ds("single")) == label
 
 
@@ -159,7 +158,7 @@ def test_index_and_assets(run_server, make_ds, tmp_path, monkeypatch):
     assert r_index.headers["Cache-Control"] == "no-cache"
     assert r_js.code == 200 and r_js.body == b"console.log(1)"
     assert r_js.headers["Cache-Control"] == "public, max-age=31536000, immutable"
-    assert r_missing.code == r_old.code == r_alias.code == 404       # M2 client and M1 aliases are gone (M3)
+    assert r_missing.code == r_old.code == r_alias.code == 404       # only /assets/ and /api/v1/
 
 
 def test_index_when_the_client_is_not_built(run_server, make_ds, tmp_path, monkeypatch):

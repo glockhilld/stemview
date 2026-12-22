@@ -1,4 +1,4 @@
-"""M5 gate: a new reader plugs in without changing the core. A v1 config with `[source] reader = "hdf5"`, two
+"""The hdf5 reader in a dataset config. A v1 config with `[source] reader = "hdf5"`, two
 poses (two datasets of one dense HDF5 file) on a 48x64 detector with scan shifts, dp_offsets, a partial grid and
 mask + inpainting, loads through read_config -> Dataset and serves DP / virtual images / PACBED identical to an
 independent numpy reference, also over HTTP and the WebSocket."""

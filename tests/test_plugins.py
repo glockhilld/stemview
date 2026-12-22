@@ -1,6 +1,5 @@
 """Plugin registry, the generic [[plugin]] config table and the Dataset wiring, with a third-party plugin defined
 here and registered by monkeypatching the `stemview.plugins` entry points."""
-import copy
 import json
 import os
 from importlib.metadata import EntryPoint
@@ -11,7 +10,7 @@ import pytest
 
 import stemview.plugins as registry
 from stemview import overlay as ov
-from stemview.config import (ArrayRef, ConfigError, PathStr, Points, as_config, dump_toml, legacy_to_v1, load_array,
+from stemview.config import (ArrayRef, ConfigError, PathStr, Points, as_config, dump_toml, load_array,
                              read_config)
 from stemview.data import Dataset, Layer
 from stemview.plugins import GROUP, PluginBase, PluginOptions, available_plugins, plugin_class
@@ -196,20 +195,16 @@ def test_two_plugins_of_one_type_with_ids(synth, tmp_path):
         Dataset(read_config(p)[0])
 
 
-def test_legacy_and_convert_unchanged(synth):
-    """Legacy spot fields become one [[plugin]] table of type spot_strain, without an id (as in M1)."""
+def test_plugin_options_from_a_dict(synth):
     f, cfg = synth.files, synth.specs["multi"].cfg
-    v1 = legacy_to_v1(copy.deepcopy(cfg))
-    assert v1["plugin"] == [dict(type="spot_strain", spotfit=str(f["spotfit"]), spot_ref=str(f["spot_ref"]),
-                                 strain=str(f["strain"]), spot_r=6, annulus=[8, 11])]
-    assert dump_toml(v1).split("[[plugin]]\n")[1] == (
+    assert dump_toml(cfg).split("[[plugin]]\n")[1] == (
         f'type = "spot_strain"\nspotfit = "{f["spotfit"]}"\nspot_ref = "{f["spot_ref"]}"\n'
         f'strain = "{f["strain"]}"\nspot_r = 6\nannulus = [8, 11]\n')
-    pc = as_config(copy.deepcopy(cfg)).plugin[0]
+    pc = as_config(cfg).plugin[0]
     assert pc.id == "spot_strain" and isinstance(pc.options, SpotStrain.Options)
     assert dict(pc.options) == dict(spotfit=ArrayRef(str(f["spotfit"])), spot_ref=ArrayRef(str(f["spot_ref"])),
                                     strain=str(f["strain"]), spot_r=6.0, annulus=(8, 11))
-    assert as_config(copy.deepcopy(synth.specs["single"].cfg)).plugin == []
+    assert as_config(synth.specs["single"].cfg).plugin == []
 
 
 # --------------------------------------------------------------------------- a third-party plugin end to end

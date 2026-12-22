@@ -78,7 +78,6 @@ stemview serve CONFIG [CONFIG ...] [--source KEY=VALUE ...] [--host 127.0.0.1] [
 stemview stop   [--port 9123 | --pid-file PATH] [--timeout S] [--json]
 stemview status [--port 9123 | --pid-file PATH] [--json]
 stemview init FILE [-o OUT.toml] [--source KEY=VALUE ...] [--force]
-stemview convert-config OLD.toml OUTDIR [--force] [--allow-missing]
 stemview info | schema | dp | layer | virtual | calibrate ...        # headless, JSON output: see below
 stemview --version
 ```
@@ -220,22 +219,6 @@ written inline where that makes sense (`centre = [255.5, 256.5]`). Errors name t
 | `[[layer]]` | no | Extra real-space map: `id`, `name`, `array` (2D, grid shape), `group` (default `images`), `cmap` (`gray`, `viridis`, `inferno`, `magma`, `RdBu_r` or `PiYG`; default `gray`), `symmetric` (colour range symmetric about zero, default `false`), `unit` |
 | `[[plugin]]` | no | An analysis plugin: `type` (an installed plugin, see `GET /api/v1/info`), `id` (default: the type; unique per dataset) and the plugin's options. Built in, `type = "spot_strain"`: `spotfit` (`(ny·nx, K, ≥4)`, row-major over the grid: per position and spot `[y, x, N, bg, ...]` = fitted centre in px (pose-0 frame), net counts, background per pixel; NaN = no fit; enables spot overlays, spot table and a "net counts" layer per spot), `spot_ref` (`(K, 2)` reference positions, metadata), `strain` (`.npz`, see below), `spot_r` (disk radius in px, default 7), `annulus` (`[r_in, r_out]` in px, default `[9, 12]`) |
 
-### Legacy configs
-
-Configs from stemview ≤ 0.1 (`[[dataset]]` tables, relative paths taken from the server's working directory)
-still load, with a deprecation warning. Convert them once:
-
-```bash
-stemview convert-config datasets.toml configs/     # writes configs/<id>.toml per dataset
-```
-
-Run it from the directory `serve` used to run in (that is what legacy relative paths refer to), on the machine
-that holds the data: whether a `prep` file contains `mask_idx` (the row order of the inpainting operator) decides
-the new `[correction]` table, so an unreadable `prep` is an error (`--allow-missing` converts anyway and leaves a
-warning in the file). The new files use paths relative to `configs/` where the data shares a directory with it,
-otherwise absolute paths; existing files are only overwritten with `--force`. When both `mask` and `mask_idx` are
-given they must list the same pixels.
-
 ### Input formats
 
 **raw_csr descriptor** (reader `raw_csr`, one per pose; the pose location is the descriptor). Data file paths
@@ -345,10 +328,10 @@ locks, set `HDF5_USE_FILE_LOCKING=FALSE`.
 
 | File | Purpose |
 |---|---|
-| `src/stemview/cli.py` | command-line interface (`serve`, `stop`, `status`, `convert-config`; headless `info`, `schema`, `dp`, `layer`, `virtual`) |
+| `src/stemview/cli.py` | command-line interface (`serve`, `stop`, `status`, `init`; headless `info`, `schema`, `dp`, `layer`, `virtual`) |
 | `src/stemview/headless.py`, `render.py` | data access without a server (for scripts and AI agents); PNG output |
 | `src/stemview/daemon.py` | background servers: `serve --detach`, `stop`, `status` (pid and log files) |
-| `src/stemview/config.py` | config format v1 (pydantic models, array references), legacy conversion |
+| `src/stemview/config.py` | config format v1 (pydantic models, array references) |
 | `src/stemview/readers/` | `Reader` protocol and registry; `raw_csr.py`, `hdf5.py`, `frames.py` (dense frames in flat files), `formats.py` (their layouts, scan shape); `testing.py` (conformance check) |
 | `src/stemview/core/` | `kernels.py` (every numba kernel), `stack.py` (multi-pose alignment), `correction.py` (mask / inpainting), `calibration.py` (centre, k units, electron wavelength), `cache.py` (virtual-image disk cache) |
 | `src/stemview/data.py` | `Dataset`: readers + stack + correction + calibration + layers |
@@ -378,18 +361,6 @@ the config format, how to build it and the security model.
 ## Status
 
 stemview is pre-1.0: the config format, CLI and HTTP/WebSocket protocol may still change.
-
-Done:
-
-- pluggable readers through the `stemview.readers` entry points: `raw_csr`, `hdf5` (HDF5 / EMD) and `frames` (NPY,
-  EMPAD, MIB, raw binary); data files open without a config;
-- server core split into reader / multi-pose stack / detector correction / calibration, one-file-per-dataset
-  config format (v1) with `convert-config` for old configs, any detector size, virtual-image disk cache;
-- desktop shell (Tauri, see above);
-- analysis plugins through the `stemview.plugins` entry points (`spot_strain` built in), generic overlays and
-  info tables, protocol v1 with versioned routes;
-- web client rewritten in Svelte 5 + TypeScript with WebGL2 rendering, a worker for decoding, a DP cache with
-  prefetch, resizable layout, dark / light themes, shortcuts and a performance panel.
 
 ## License
 

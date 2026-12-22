@@ -7,7 +7,6 @@
     stemview stop   [--port 9123 | --pid-file PATH] [--timeout S] [--json]
     stemview status [--port 9123 | --pid-file PATH] [--json]
     stemview init FILE [-o OUT.toml] [--source KEY=VALUE ...] [--force]     write the config of a data file
-    stemview convert-config OLD.toml OUTDIR [--force] [--allow-missing]
     stemview --version
 
 Headless (no server, no browser; for scripts and AI agents): one JSON object on stdout, logs on stderr.
@@ -23,8 +22,7 @@ Headless (no server, no browser; for scripts and AI agents): one JSON object on 
 Exit codes: 0 ok, 1 error (`stemview: error: ...` on stderr; commands that print JSON also print
 {"ok": false, "error": ...}), 2 usage, 3 `status`: not running, 130 interrupted.
 
-Each CONFIG is a dataset TOML (format v1: `schema = 1`, one dataset per file; or a pre-v1 file with
-``[[dataset]]`` tables, deprecated), a directory whose ``*.toml`` files are all loaded (in sorted order), or a data
+Each CONFIG is a dataset TOML (format v1: `schema = 1`, one dataset per file), a directory whose ``*.toml`` files are all loaded (in sorted order), or a data
 file (HDF5 / EMD, .npy, EMPAD .raw, Merlin .mib, raw_csr descriptor, raw binary), opened with default settings;
 ``--source KEY=VALUE`` sets options of its reader, e.g. ``--source scan=256,256``.
 A dataset whose config or data is broken is reported and skipped; `serve` fails only if no dataset loads.
@@ -207,14 +205,6 @@ def cmd_status(a) -> int:
     return 0 if pid is not None else 3
 
 
-def cmd_convert(a) -> int:
-    from .config import convert_legacy_file
-
-    for p in convert_legacy_file(a.old, a.outdir, force=a.force, allow_missing=a.allow_missing):
-        print(p)
-    return 0
-
-
 # ------------------------------------------------------------------ headless commands (JSON on stdout)
 
 def _emit(obj) -> None:
@@ -349,7 +339,7 @@ def build_parser() -> argparse.ArgumentParser:
                                "an SSH tunnel, e.g. ssh -L 9123:127.0.0.1:9123 server, then open "
                                "http://localhost:9123/")
     sp.add_argument("configs", nargs="+", metavar="CONFIG",
-                    help="dataset TOML file (v1: one dataset per file; or legacy [[dataset]] tables), a data file, or "
+                    help="dataset TOML file (one dataset per file), a data file, or "
                          "a directory: every config in it is loaded")
     _source_arg(sp)
     sp.add_argument("--host", default="127.0.0.1", help="listen address (default: localhost; use an SSH tunnel)")
@@ -399,19 +389,6 @@ def build_parser() -> argparse.ArgumentParser:
     np_.add_argument("--force", action="store_true", help="overwrite an existing file")
     _source_arg(np_)
     np_.set_defaults(func=cmd_init, json=True)
-
-    cp = sub.add_parser("convert-config", help="convert a legacy [[dataset]] config into v1 files",
-                        description="Write one v1 config (schema = 1) per [[dataset]] table of OLD into OUTDIR, "
-                                    "named <id>.toml. Relative paths in OLD are taken relative to the current "
-                                    "directory (as `serve` did); the new files use paths relative to OUTDIR where "
-                                    "the data shares a directory with it, else absolute paths.")
-    cp.add_argument("old", metavar="OLD.toml")
-    cp.add_argument("outdir", metavar="OUTDIR")
-    cp.add_argument("--force", action="store_true", help="overwrite existing files")
-    cp.add_argument("--allow-missing", action="store_true",
-                    help="convert even if a prep .npz cannot be opened (it decides whether mask_idx is used); "
-                         "the file then carries a warning to check [correction] by hand")
-    cp.set_defaults(func=cmd_convert)
 
     ip = sub.add_parser("info", help="JSON: version, readers, plugins and the datasets of the configs (validated)",
                         description="Print one JSON object: what is installed and, for every CONFIG, the dataset "
