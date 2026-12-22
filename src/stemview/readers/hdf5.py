@@ -24,6 +24,9 @@ copy for virtual images) and, for chunked datasets, start and end on chunk bound
 chunk is decompressed once per pass. The dataset is opened with a chunk cache that holds a few chunks, which keeps
 repeated single-frame reads (hover) from decompressing the same chunk again.
 
+An uncompressed, unchunked dataset in the default axis order is not read through HDF5 at all: its bytes are mapped
+(readers/frames.py), which is 10-60x faster and gives live previews. ``mmap = false`` turns that off.
+
 Compression filters beyond gzip/lzf/szip (bitshuffle, LZ4, Blosc, ...) work if ``hdf5plugin`` is installed.
 
 Threads: h5py serialises every HDF5 call behind one global lock, so reads (including gzip/lzf decompression) of
@@ -48,6 +51,8 @@ try:                            # optional: registers bitshuffle / LZ4 / Blosc /
 except ImportError:
     pass
 
+from .frames import FrameReader, map_frames
+
 __all__ = ["DEFAULT_CHUNK_MB", "HDF5Reader", "open_hdf5"]
 
 DEFAULT_CHUNK_MB = 256
@@ -58,13 +63,14 @@ _MIN_CACHE = 1 << 20            # HDF5's default chunk cache (1 MiB)
 
 
 def open_hdf5(location: str, *, dataset: str | None = None, axes=None, chunk_mb: float = DEFAULT_CHUNK_MB,
-              swmr: bool = False) -> HDF5Reader:
+              swmr: bool = False, mmap: bool = True) -> HDF5Reader:
     """Reader factory for the ``hdf5`` entry point.
 
     ``location``: ``path/to/file.h5`` or ``path/to/file.h5:/internal/path`` (a dataset, or a group to search in).
     Options (the config's ``[source]`` table): ``dataset`` (internal path, alternative to the suffix), ``axes``
     (on-disk axis order, e.g. ``"sy sx ny nx"`` or a list of the four names), ``chunk_mb`` (memory budget per read
-    in MiB, default 256), ``swmr`` (open in SWMR read mode, for a file that a SWMR writer still appends to).
+    in MiB, default 256), ``swmr`` (open in SWMR read mode, for a file that a SWMR writer still appends to), ``mmap``
+    (default true: map uncompressed data; false: always read through HDF5, e.g. on a spinning disk under Windows).
     """
     if h5py is None:
         raise ImportError("the hdf5 reader needs h5py: pip install 'stemview[hdf5]'") from _H5PY_ERROR
@@ -72,7 +78,7 @@ def open_hdf5(location: str, *, dataset: str | None = None, axes=None, chunk_mb:
     if internal is not None and dataset is not None and _norm(internal) != _norm(dataset):
         raise ValueError(f"dataset given twice: {internal!r} in the location and dataset={dataset!r}")
     return HDF5Reader(path, dataset=internal if internal is not None else dataset, axes=axes,
-                      chunk_mb=chunk_mb, swmr=swmr)
+                      chunk_mb=chunk_mb, swmr=swmr, mmap=mmap)
 
 
 class HDF5Reader:
@@ -84,9 +90,10 @@ class HDF5Reader:
     """
 
     sparse = False
+    can_step = False
 
     def __init__(self, path, *, dataset: str | None = None, axes=None, chunk_mb: float = DEFAULT_CHUNK_MB,
-                 swmr: bool = False):
+                 swmr: bool = False, mmap: bool = True):
         if h5py is None:
             raise ImportError("the hdf5 reader needs h5py: pip install 'stemview[hdf5]'") from _H5PY_ERROR
         if not chunk_mb > 0:
@@ -97,6 +104,8 @@ class HDF5Reader:
         self._file = h5py.File(self.path, "r", swmr=bool(swmr))
         try:
             self._setup(dataset, axes)
+            if mmap and not swmr:
+                self._map()
         except BaseException:
             self._file.close()
             raise
@@ -142,6 +151,17 @@ class HDF5Reader:
         self._sig_disk_shape = tuple(ds.shape[i] for i in self._sig_axes)
         self.metadata = self._collect_metadata(ds, emd_group, dims, source, cache)
 
+    def _map(self):
+        """Replace the Reader methods by those of a FrameReader if the frames lie in the file one after the other."""
+        ds = self._ds
+        offset = ds.id.get_offset()             # None: chunked, compact, external storage, virtual or never written
+        if ds.chunks is not None or offset is None or self.axes != CANONICAL:
+            return
+        r = FrameReader(self.nav_shape, self.sig_shape,        # ds.file: an external link leads to another file
+                        **map_frames(ds.file.filename, ds.dtype, self.sig_shape, offset), block_bytes=self.chunk_bytes)
+        self.sum_frames, self.virtual_rows, self.warmup = r.sum_frames, r.virtual_rows, r.warmup
+        self.can_step, self.metadata["mapped"] = r.can_step, True
+
     def _collect_metadata(self, ds, emd_group, dims, axes_source, cache):
         """Format/layout facts plus cheaply available calibration.
 
@@ -161,6 +181,7 @@ class HDF5Reader:
             "chunks": None if ds.chunks is None else tuple(int(c) for c in ds.chunks),
             "compression": ds.compression,
             "chunk_cache_bytes": int(cache),
+            "mapped": False,
         }
         if emd_group is not None:
             cls = _text(emd_group.attrs.get("python_class", emd_group.attrs.get("py4dstem_class")))
