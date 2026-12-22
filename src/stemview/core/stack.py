@@ -117,9 +117,11 @@ class Stack:
     def sampled_sum(self, most=1024, seconds=2.0):
         """dp() over up to `most` evenly spaced grid positions instead of all: (float32 (sy, sx), n). Stops after
         `seconds` (compressed data can be slow); the positions are taken in a fixed random order."""
-        step = max(1, int(np.ceil(np.sqrt(self.shape[0] * self.shape[1] / most))))
-        pos = [(y, x) for y in range(step // 2, self.shape[0], step) for x in range(step // 2, self.shape[1], step)] \
-            or [(self.shape[0] // 2, self.shape[1] // 2)]
+        ny, nx = self.shape
+        rows = int(np.clip(round(np.sqrt(most * ny / nx)), 1, ny))
+        cols = min(nx, max(1, most // rows))
+        rows = min(ny, max(1, most // cols))                    # a narrow scan: use what the short axis left over
+        pos = [(int((i + 0.5) * ny / rows), int((j + 0.5) * nx / cols)) for i in range(rows) for j in range(cols)]
         acc, n, t0 = np.zeros((self.n_poses, self.n_sig)), 0, time.perf_counter()
         for i in np.random.default_rng(0).permutation(len(pos)):
             y, x = pos[i]

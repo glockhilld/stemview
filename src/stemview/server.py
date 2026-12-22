@@ -14,7 +14,7 @@ WebSocket /api/v1/datasets/<id>/ws           (same-origin browsers, the Tauri sh
   client -> {"op": "dp", "rid", "y0", "y1", "x0", "x1", "poses": null|[k..], "inpaint": bool}
   client -> {"op": "virtual", "rid", "det": {...} | "dets": [{...}, ...], "inpaint": bool, "preview"?, "keep"?}
             (latest request wins)
-  client -> {"op": "cancel"} | {"op": "keep", "rid"} | {"op": "drop", "rid", "layer"}
+  client -> {"op": "cancel"} | {"op": "keep", "rid", "image"} | {"op": "drop", "rid", "layer"}
   server -> binary: u32 header length | JSON header | pad to 4 | payload;  {"op": "error", "rid", "message"}
 Every route answers 403 unless the Host header names this server (localhost, 127.0.0.1, [::1], the --host
 address, --allow-host names): a DNS-rebinding page cannot pass it, whatever its Origin.
@@ -51,12 +51,14 @@ NOT_BUILT = ("<!doctype html><title>stemview</title><p>stemview: the web client 
              "<code>src/stemview/web/</code>). Build it with <code>npm --prefix frontend ci &amp;&amp; npm --prefix "
              "frontend run build</code>, or install stemview from a wheel.</p>")
 DP_POOL = ThreadPoolExecutor(4, thread_name_prefix="dp")
+OVERVIEW_POOL = ThreadPoolExecutor(1, thread_name_prefix="overview")    # reads data; waiting for it must not stop DPs
 VIRT_POOL = ThreadPoolExecutor(1, thread_name_prefix="virtual")     # one numba parallel kernel at a time
 TRUSTED_ORIGINS = {"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"}   # Tauri shell
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 DP_DTYPES = ("u2",)                     # DP value types a client may accept in hello besides f4
 WS_COMPRESSION = {"compression_level": 1, "mem_level": 8}    # permessage-deflate: ~3x smaller DPs, ~1-10 ms
 PREVIEW_MS = 50                         # a preview takes the finest grid it can compute in about this time
+PREVIEW_LINES = 64                      # ... but no coarser than this many rows / columns
 CLOSE_PROTOCOL = 4001                   # WebSocket close code: client and server speak different protocols
 
 
@@ -157,7 +159,7 @@ class LayerHandler(Base):
 class DetectorHandler(Base):
     async def get(self, did):
         ds = self.ds(did)
-        ov = await asyncio.get_running_loop().run_in_executor(DP_POOL, ds.overview)          # reads data the first time
+        ov = await asyncio.get_running_loop().run_in_executor(OVERVIEW_POOL, ds.overview)    # reads data the first time
         self.set_header("Content-Type", "application/octet-stream")
         for name, value in (("X-Frames", ov.frames), ("X-Fit", ov.fit), ("X-Detectors", ov.detectors)):
             self.set_header(name, json.dumps(jsonable(value)))
@@ -181,7 +183,7 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
         self.loop = tornado.ioloop.IOLoop.current()
         self.virt_gen = 0
         self.step = max(1, round(math.sqrt(self.dsobj.shape[0] * self.dsobj.shape[1]) / 128))    # of the next preview
-        self.last = None                          # (names, images) of the last finished virtual image, for "keep"
+        self.last = None                          # (rid, names, images) of the last finished virtual request, for keep
         self.accept: frozenset = frozenset()      # DP value types besides f4 the client accepts (hello)
 
     def get_compression_options(self):
@@ -195,6 +197,10 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
             return True
         host = self.request.headers.get("Host", "")
         return bool(host) and urlparse(origin).netloc.lower() == host.lower()
+
+    def on_close(self):
+        self.virt_gen = getattr(self, "virt_gen", 0) + 1       # nobody waits for the running image any more
+        self.last = None
 
     async def on_message(self, msg):
         req = None
@@ -213,10 +219,10 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
             elif req["op"] == "cancel":
                 self.virt_gen += 1
             elif req["op"] == "keep":
-                if self.last is None:
-                    raise ValueError("no finished virtual image to keep")
-                self.safe_write(pack(dict(op="kept", rid=req.get("rid"), layers=self.keep(*self.last),
-                                          names=self.last[0])))
+                if self.last is None or req.get("image", self.last[0]) != self.last[0]:
+                    raise ValueError("no finished virtual image to keep")            # or a newer one took its place
+                self.safe_write(pack(dict(op="kept", rid=req.get("rid"), layers=self.keep(*self.last[1:]),
+                                          names=self.last[1])))
             elif req["op"] == "drop":
                 lid = req["layer"]
                 if not getattr(self.dsobj.layers.get(lid), "session", False):
@@ -294,7 +300,6 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
     async def _virtual(self, req, gen):
         ds = self.dsobj
         dets = request_detectors(req, ds)                 # bad detectors fail before any computing
-        w = np.stack([detector_weight(d, ds) for d in dets])            # (K, sy, sx): one pass over the data
         labels = [f"virtual: {describe(d, ds)}" for d in dets]
         K, (ny, nx) = len(dets), ds.shape
         inpaint = req.get("inpaint", True)
@@ -304,9 +309,12 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
         def cancelled():
             return gen != self.virt_gen
 
+        def weights():                                    # (K, sy, sx): one pass over the data
+            return np.stack([detector_weight(d, ds) for d in dets])
+
         def frame(img, done, **extra):
             return dict(op="virtual", rid=req.get("rid"), k=K, done=int(done), total=ny, final=False,
-                        shape=[ny, nx], ranges=[finite_range(a[:done]) for a in img], **extra)
+                        shape=[ny, nx], ranges=[finite_range(a[:done]) for a in img], names=labels, **extra)
 
         if req.get("preview"):
             if not ds.stack.can_step:
@@ -314,20 +322,22 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
             step = self.step
 
             def coarse():
+                if cancelled():
+                    return None
                 t = time.perf_counter()
-                return None if cancelled() else (ds.stack.preview(w.reshape(K, -1), inpaint, step),
-                                                 (time.perf_counter() - t) * 1e3)
+                img = ds.stack.preview(weights().reshape(K, -1), inpaint, step)
+                ms = (time.perf_counter() - t) * 1e3
+                hdr = dict(frame(img, len(img[0])), done=ny, final=True, preview=True, step=step,
+                           seconds=round(ms / 1e3, 4))
+                return ms, pack(hdr, img.astype("<f4").tobytes())
             res = await self.loop.run_in_executor(VIRT_POOL, coarse)
             if res is None or cancelled():
                 return
-            img, ms = res
-            if ms > PREVIEW_MS:
+            if res[0] > PREVIEW_MS and step < min(ny, nx) / PREVIEW_LINES:
                 self.step = step * 2
-            elif ms < PREVIEW_MS / 5 and step > 1:        # half the step costs four times as much
+            elif res[0] < PREVIEW_MS / 5 and step > 1:    # half the step costs four times as much
                 self.step = step // 2
-            hdr = dict(frame(img, len(img[0])), done=ny, final=True, preview=True, step=step, names=labels,
-                       seconds=round(ms / 1e3, 4))
-            self.safe_write(pack(hdr, img.astype("<f4").tobytes()))
+            self.safe_write(res[1])
             return
 
         def progress(img, done):                          # img (K, ny, nx), rows below `done` not computed yet
@@ -339,13 +349,13 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
             self.loop.add_callback(self.safe_write, pack(frame(snap, done), snap.astype("<f4").tobytes()))
 
         img, cached = await self.loop.run_in_executor(
-            VIRT_POOL, lambda: ds.virtual_cached(w, inpaint, self.cache, cancelled, progress))
+            VIRT_POOL, lambda: ds.virtual_cached(weights(), inpaint, self.cache, cancelled, progress))
         if cached:
             log.info("%s: %s from the disk cache", ds.id, "; ".join(labels))
         if img is None or cancelled():
             return
-        self.last = labels, img
-        hdr = frame(img, ny, names=labels, seconds=round(time.perf_counter() - t0, 1))
+        self.last = req.get("rid"), labels, img
+        hdr = frame(img, ny, seconds=round(time.perf_counter() - t0, 1))
         if req.get("keep", True):
             hdr["layers"] = self.keep(labels, img)
         hdr["final"] = True

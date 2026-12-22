@@ -23,13 +23,29 @@ def counts(a, seed=0):
     return np.random.default_rng(seed).poisson(a).astype(np.float32)
 
 
-@pytest.mark.parametrize("cy, cx, r, h", [(95.3, 112.7, 30, 2000), (100, 110, 4, 900), (90, 100, 60, 50), (95.3, 112.7, 30, 6)])
+@pytest.mark.parametrize("cy, cx, r, h", [(95.3, 112.7, 30, 2000), (100, 110, 4, 900), (90, 100, 60, 50), (95.3, 112.7, 30, 6),
+                                          (99.5, 109.5, 30, 2000), (99.5, 109.5, 4, 900)])
 def test_disk_is_found(cy, cx, r, h):
     img = counts(disk(cy, cx, r, h) + DIFFUSE * h / 2000)
     img[20, 30] = 1e6                                                   # one hot pixel must not matter
     f = fit_disk(img)
     assert f["ok"], f
     assert abs(f["radius"] - r) < 0.03 * r + 0.4 and np.hypot(f["centre"][0] - cy, f["centre"][1] - cx) < 0.3
+
+
+@pytest.mark.parametrize("cy", [99.5, 99.75, 100])
+def test_any_centre_works_without_noise(cy):
+    """(n - 1) / 2 on an even detector: no pixel lies within half a pixel of the centre."""
+    img = 100.0 * (np.hypot(YY - cy, XX - 109.5) < 20)
+    for centre in (None, (cy, 109.5)):
+        f = fit_disk(img, centre)
+        assert f["ok"] and abs(f["radius"] - 20) < 0.6, f
+
+
+def test_dark_middle_of_the_disk_is_still_a_disk():
+    img = disk(100, 110, 30, 2000) * (1 - 0.6 * np.exp(-((YY - 100) ** 2 + (XX - 110) ** 2) / 18))
+    f = fit_disk(counts(img))
+    assert f["ok"] and abs(f["radius"] - 30) < 0.5 and f["edge"] < 5, f
 
 
 def test_thin_bragg_disks_give_the_radius_of_one_disk():
@@ -103,6 +119,13 @@ def test_overview_sums_small_scans_and_samples_large_ones(scan, monkeypatch):
     img, n = ds.stack.sampled_sum(most=12)
     assert n == 12 and np.array_equal(img, vol[1::2, 1::2].sum((0, 1)))
     assert ds.stack.sampled_sum(seconds=0)[1] == 1
+
+
+@pytest.mark.parametrize("nav", [(1, 60), (60, 1), (2, 30), (4, 15)])
+def test_narrow_scans_are_sampled_along_their_length(tmp_path, nav):
+    vol = np.random.default_rng(0).poisson(3, (*nav, 8, 8)).astype(np.float32)
+    ds = headless.open_dataset(write_raw_csr(tmp_path, "p", vol))
+    assert ds.stack.sampled_sum(most=20)[1] >= 15
 
 
 def test_sampled_sum_is_corrected_and_aligned(scan, tmp_path):

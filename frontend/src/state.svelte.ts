@@ -31,7 +31,7 @@ export interface SocketLike {
   requestVirtual(dets: Detector[], inpaint: boolean): number;
   requestPreview(dets: Detector[], inpaint: boolean): number;
   cancelVirtual(): void;
-  keep(): void;
+  keep(image: number): number;
   drop(layer: string): void;
   close(): void;
 }
@@ -155,8 +155,11 @@ export class Viewer {
   /** The job being computed. `shown`: its image was shown (it is not again once the user picked another map);
    *  `over`: rows not computed yet keep the pixels of the preview shown before. */
   virt = $state.raw<{ rid: number; preview: boolean; shown: boolean; over: boolean } | null>(null);
-  /** What the map VIRTUAL_LIVE holds: a coarse preview, an image being computed, or the finished one. */
-  live = $state.raw<{ name: string; state: "preview" | "partial" | "exact" } | null>(null);
+  /** What the map VIRTUAL_LIVE holds: a coarse preview, an image being computed, or the finished one.
+   *  `rid`: its request, null once the connection that computed it is gone (the server cannot keep it then). */
+  live = $state.raw<{ name: string; state: "preview" | "partial" | "exact"; rid: number | null } | null>(null);
+  /** A keep request on its way: the image it is about. */
+  private keeping = $state.raw<{ rid: number; image: MapImage; disp: LayerDisp } | null>(null);
   /** What the server made of the mean pattern: frames summed, bright-field disk, detector presets. */
   auto = $state.raw<Pick<DetectorInfo, "frames" | "fit" | "detectors"> | null>(null);
   vdProg = $state("");
@@ -177,7 +180,7 @@ export class Viewer {
   private roiMove = false;
   private vdDrag: { r?: number; p?: PointerPos; moved?: boolean } | null = null;
   private livePrev: string | null = null;            // layer shown before the live image
-  private keeping: { image: MapImage; disp: LayerDisp } | null = null;
+  private liveDet: Detector | null = null;           // detector of the live image (the tool may be off by now)
   private previewT = new Map<number, number>();      // rid -> performance.now() of the drag event
   private hoverT = 0;                                // performance.now() of the hover that issued the request
   private reqLag = 0;                                // hover -> requestDp (ms) of the latest request
@@ -211,6 +214,7 @@ export class Viewer {
 
   /** Metadata of the shown layer (mapLayer): readout, colorbar and display controls follow what is drawn. */
   layerMeta = $derived<LayerInfo | undefined>(this.layerList.find((l) => l.id === this.mapLayer));
+  canKeep = $derived(this.live?.state === "exact" && this.live.rid != null && !this.virt && !this.keeping && this.status.state === "live");
   mapName = $derived(this.mapLayer === VIRTUAL_LIVE ? this.live?.name ?? "virtual image" : this.layerMeta?.name ?? this.mapLayer ?? "");
   /** The mean pattern: the whole scan, or how much of it. */
   pacbedName = $derived.by(() => {
@@ -348,7 +352,7 @@ export class Viewer {
     this.status = { state: "connecting" };
 
     this.socket = this.deps.createSocket(ds, {
-      status: (s) => { if (gen === this.gen) { this.status = s; this.error = null; } },   // a reconnect clears errors
+      status: (s) => { if (gen === this.gen) this.onStatus(s); },
       dp: (f) => { if (gen === this.gen) this.onDp(f); },
       virtual: (f) => { if (gen === this.gen) this.onVirtual(f); },
       kept: (h) => { if (gen === this.gen) this.onKept(h); },
@@ -372,9 +376,8 @@ export class Viewer {
         this.mask = d.mask;
         this.pacbed = { image: { data: d.pacbed, width: ds.sig[1], height: ds.sig[0] }, hist: d.hist, hdr: null };
         this.auto = { frames: d.frames, fit: d.fit, detectors: d.detectors };
-        if (!this.dp || !this.dp.hdr || this.dpSource === "pacbed") this.showPacbed();
-        // a dataset without maps gets one: the bright-field image, or the total intensity
-        if (!this.layerList.length && this.tool === "none" && !this.live && d.detectors.length) this.setTool(`preset:${ds.detectors.length}`);
+        if (!this.sel || !this.dp?.hdr || this.dpSource === "pacbed") this.showPacbed();
+        this.firstMap();
       },
       (e) => { if (gen === this.gen && !isAbort(e)) this.fail("detector", e); });
     const overlay = this.deps.fetchOverlay(ds.id, signal).then(
@@ -382,6 +385,23 @@ export class Viewer {
       (e) => { if (gen === this.gen && !isAbort(e)) console.warn("static overlay unavailable:", e); });
     const layer = first ? this.selectLayer(first) : (this.updateHash(), Promise.resolve());
     await Promise.all([detector, overlay, layer]);
+  }
+
+  /** A dataset without maps gets one: the bright-field image, or the total intensity. */
+  private firstMap(): void {
+    if (this.layerList.length || this.tool !== "none" || this.live || !this.auto?.detectors.length) return;
+    this.setTool(`preset:${this.ds!.detectors.length}`);
+  }
+
+  /** A reconnect clears errors; the image on screen is computed again (from the disk cache, normally), since only
+   *  the connection that asked for it can keep it. */
+  private onStatus(s: SocketStatus): void {
+    this.status = s;
+    this.error = null;
+    if (s.state !== "live") {
+      this.keeping = null;
+      if (this.live) this.live = { ...this.live, rid: null };
+    } else if (this.live?.rid === null && !this.virt) this.compute(this.liveDet);
   }
 
   private fail(what: string, e: unknown) {
@@ -418,10 +438,15 @@ export class Viewer {
 
   /** Removes a kept virtual image, here and on the server. */
   dropLayer(lid: string): void {
-    const at = this.ds?.layers.findIndex((l) => l.id === lid) ?? -1;
-    if (at < 0 || this.ds!.layers[at].group !== VIRTUAL_GROUP) return;
+    if (this.status.state !== "live" || this.layerList.find((l) => l.id === lid)?.group !== VIRTUAL_GROUP) return;
     this.socket?.drop(lid);
-    this.ds!.layers.splice(at, 1);
+    this.forget(lid);
+  }
+
+  /** Takes a layer off the lists; if it is shown, another map takes its place. */
+  private forget(lid: string): void {
+    const at = this.ds!.layers.findIndex((l) => l.id === lid);
+    if (at >= 0) this.ds!.layers.splice(at, 1);
     this.layerList = this.layerList.filter((l) => l.id !== lid);
     this.layers.delete(lid);
     delete this.disp[lid];
@@ -450,6 +475,11 @@ export class Viewer {
         if (gen === this.gen && !isAbort(e)) {
           this.fail(`layer ${lid}`, e);
           if (this.layerId === lid) this.layerId = this.mapLayer;  // the select shows what is drawn
+          if (!this.mapImage) this.showBlank();                   // still something to hover
+          if (this.layerList.find((l) => l.id === lid)?.group === VIRTUAL_GROUP) {      // removed in another window
+            this.forget(lid);
+            this.firstMap();
+          }
         }
         return;
       } finally {
@@ -662,7 +692,7 @@ export class Viewer {
   setInpaint(on: boolean): void {
     this.inpaint = on;
     this.requestDP();
-    if (this.live) this.compute();
+    if (this.live || this.virt) this.compute(this.liveDet);
   }
 
   private onDp(f: DpFrame): void {
@@ -786,10 +816,11 @@ export class Viewer {
   }
 
   /** Computes the virtual image of the detector (a new job cancels the running one). */
-  compute(): void {
-    if (!this.det || !this.socket) return;
+  compute(det: Detector | null = this.det): void {
+    if (!det || !this.socket) return;
     const over = this.live?.state === "preview";
-    this.startVirtual(this.socket.requestVirtual([this.det], this.inpaint), false, over);
+    this.liveDet = det;
+    this.startVirtual(this.socket.requestVirtual([det], this.inpaint), false, over);
     this.vdProg = "starting…";
     this.vdProgress = 0;
   }
@@ -798,6 +829,7 @@ export class Viewer {
   private preview(): void {
     if (!this.det || !this.socket || !this.ds?.preview) return;
     const rid = this.socket.requestPreview([this.det], this.inpaint);
+    this.liveDet = this.det;
     this.previewT.set(rid, performance.now());
     this.startVirtual(rid, true, false);
     this.vdProg = "";
@@ -812,15 +844,14 @@ export class Viewer {
   /** Makes the finished virtual image a map of its own (a session layer on the server). */
   keep(): void {
     const image = this.layers.get(VIRTUAL_LIVE);
-    if (this.live?.state !== "exact" || !image || !this.socket) return;
-    this.keeping = { image, disp: { ...this.disp[VIRTUAL_LIVE] } };
-    this.socket.keep();
+    if (!this.canKeep || !image || !this.socket) return;
+    this.keeping = { rid: this.socket.keep(this.live!.rid!), image, disp: { ...this.disp[VIRTUAL_LIVE] } };
   }
 
   private onKept(h: KeptHeader): void {
     const k = this.keeping, id = h.layers[0];
+    if (!k || k.rid !== h.rid || !id || !this.ds) return;
     this.keeping = null;
-    if (!k || !id || !this.ds) return;
     const info: LayerInfo = { id, name: h.names[0] ?? id, group: VIRTUAL_GROUP, cmap: "gray", symmetric: false, unit: "counts" };
     this.layerList = [...this.layerList, info];
     this.ds.layers.push(info);                             // stays listed after a dataset switch
@@ -866,9 +897,9 @@ export class Viewer {
     }
     const image: MapImage = { data, width, height, range, hist: hdr.final && !preview ? f.hists?.[0] ?? histogram(data) : undefined };
     this.layers.set(VIRTUAL_LIVE, image);                  // selectable while it is computed
-    this.live = { name: hdr.names?.[0] ?? this.live?.name ?? "virtual image", state: preview ? "preview" : hdr.final ? "exact" : "partial" };
+    this.live = { name: hdr.names?.[0] ?? "virtual image", state: preview ? "preview" : hdr.final ? "exact" : "partial", rid: hdr.rid };
+    this.disp[VIRTUAL_LIVE] = { cmap: this.disp[VIRTUAL_LIVE]?.cmap ?? "gray", vmin: range[0], vmax: range[1] > range[0] ? range[1] : range[0] + 1 };
     if (!v.shown || this.layerId === VIRTUAL_LIVE) {       // shown from the first frame on, unless left meanwhile
-      this.disp[VIRTUAL_LIVE] = { cmap: this.disp[VIRTUAL_LIVE]?.cmap ?? "gray", vmin: range[0], vmax: range[1] > range[0] ? range[1] : range[0] + 1 };
       this.layerId = this.mapLayer = VIRTUAL_LIVE;
       this.mapImage = image;
     }
@@ -890,6 +921,7 @@ export class Viewer {
   private onError(e: ErrorHeader): void {
     console.error("server:", e.message);
     this.error = e.message;
+    if (this.keeping && e.rid === this.keeping.rid) { this.keeping = null; return; }
     if (this.virt && (e.rid === this.virt.rid || e.rid == null || this.virt.preview)) this.endVirtual(`failed: ${e.message}`);
   }
 

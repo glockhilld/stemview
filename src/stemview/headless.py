@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import logging
 import time
+import tomllib
 from pathlib import Path
 
 import numpy as np
 
 from . import __version__
-from .config import DatasetConfig, data_config, dump_toml, is_config, portable, read_config
+from .config import DatasetConfig, data_config, dump_toml, parse_v1, portable, read_config, toml_kind, url_id
+from .core.cache import file_part
 from .data import Dataset
 from .detectors import KINDS, MAX_DETECTORS, describe, detector_weight, normalize_detector
 from .errors import ConfigError
@@ -99,25 +101,31 @@ def open_dataset(config, dataset: str | None = None, source: dict | None = None)
 def init(file, output=None, source=None, force=False) -> dict:
     """The config of a data file, checked by opening it: {"toml", "file" (written, or null), "dataset"}. The scan shape
     and the calibration the file holds are written out, so the config keeps its meaning if the file is renamed."""
-    from .cli import config_files
-
-    (path,) = config_files([file])
-    if str(path).lower().endswith(".toml") and is_config(path):
+    data, out = Path(file_part(str(file))), None if output is None else Path(output).expanduser()
+    if data.is_dir():
+        raise ConfigError(f"{file} is a directory: name one data file")
+    if data.suffix.lower() == ".toml" and data.is_file() and toml_kind(data) == "config":
         raise ConfigError(f"{file} is a config already")
+    if out is not None and out.suffix != ".toml":
+        raise ConfigError(f"{out}: the name of a config must end in .toml")
+    if out is not None and out.exists() and data.exists() and out.samefile(data):
+        raise ConfigError(f"{out} is the data file itself: choose another name")
     ds = open_dataset(file, source=source)
-    reader, out = ds.poses[0], None if output is None else Path(output).expanduser()
+    reader = ds.poses[0]
     cfg = data_config(file, source)
     if (getattr(reader, "metadata", None) or {}).get("scan_from"):
         cfg["source"]["scan"] = list(ds.shape)
     pose = cfg["source"]["poses"][0]
-    cfg["source"]["poses"] = [pose if out is None else portable(pose, out.parent)]
+    cfg["source"]["poses"] = [pose if out is None else portable(pose, out.parent.resolve())]
     if out is not None:
-        cfg["id"] = out.stem
+        cfg["id"] = url_id(out.stem)
     calib = {k: getattr(ds.calib, k) for part, unit in (("k_per_px", "k_unit"), ("ht_kv", None), ("scan_step", "scan_unit"))
              if ds.calib_source[part] == "file" for k in (part, unit) if k}
     text = dump_toml(cfg | ({"calib": calib} if calib else {}))
     if out is not None:
+        parse_v1(tomllib.loads(text), str(out), out.parent)                      # what is written can be read
         try:
+            out.parent.mkdir(parents=True, exist_ok=True)
             with open(out, "w" if force else "x") as f:
                 f.write(text)
         except FileExistsError:

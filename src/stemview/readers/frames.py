@@ -49,11 +49,12 @@ def map_frames(path, dtype, sig, offset=0, gap=0) -> dict:
     stride = n_sig * dt.itemsize + gap
     count = max(0, (size - offset + gap) // stride)
     swap = _swap_flag(dt)
-    if swap is not None and offset % dt.itemsize == 0 and gap % dt.itemsize == 0 and count:
-        mapped = np.uint8 if dt.kind == "b" else dt.newbyteorder("=")
-        return dict(count=count, buf=np.memmap(path, mapped, "r", shape=(size // dt.itemsize,)), swap=swap,
-                    first=offset // dt.itemsize, stride=stride // dt.itemsize)
     raw = np.memmap(path, np.uint8, "r") if count else np.zeros(0, np.uint8)
+    if swap is not None and gap % dt.itemsize == 0 and count:
+        shift = offset % dt.itemsize                                # HDF5 may start data at any byte
+        mapped = np.dtype(np.uint8) if dt.kind == "b" else dt.newbyteorder("=")
+        return dict(count=count, buf=np.frombuffer(raw, mapped, (size - shift) // dt.itemsize, shift), swap=swap,
+                    first=(offset - shift) // dt.itemsize, stride=stride // dt.itemsize)
     sy, sx = (int(v) for v in sig)
     return dict(count=count, src=np.ndarray((count, sy, sx), dt, raw, offset if count else 0,
                                             (stride, sx * dt.itemsize, dt.itemsize)))
@@ -110,7 +111,7 @@ class FrameReader:
         for part, buf, first, stride, swap in self._blocks(f):
             fr = f[part]
             small = buf.dtype.kind == "u" and buf.dtype.itemsize <= 2
-            serial = len(fr) * self.n_sig <= SERIAL_PIXELS and len(fr) <= SUM_FRAMES
+            serial = len(fr) == 1 or (len(fr) * self.n_sig <= SERIAL_PIXELS and len(fr) <= SUM_FRAMES)
             rows = 1 if serial else max(-(-len(fr) // SUM_FRAMES), min(numba.get_num_threads(), len(fr)))
             acc = np.zeros((rows, self.n_sig), np.uint32 if small else np.float64)
             if serial:
@@ -141,9 +142,10 @@ class FrameReader:
 
     def warmup(self):
         """Compile the kernels for this data's type on one tiny frame (not the data)."""
-        buf = np.zeros(1, self.buf.dtype if self.buf is not None else _native(np.zeros(0, self.dtype)).dtype)
-        if self.buf is not None:
-            buf.setflags(write=False)                                   # like the read-only mapping
+        if self.buf is not None:                                        # as the mapping: read-only, maybe unaligned
+            buf = np.frombuffer(bytes(17), self.buf.dtype, 1, 0 if self.buf.flags.aligned else 1)
+        else:
+            buf = np.zeros(1, _native(np.zeros(0, self.dtype)).dtype)
         f, one = np.zeros(1, np.int64), np.ones((1, 1, 1), np.float32)
         lo, hi = spans(one)
         acc = np.zeros((1, 1), np.uint32 if buf.dtype.kind == "u" and buf.dtype.itemsize <= 2 else np.float64)

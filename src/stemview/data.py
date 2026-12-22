@@ -300,6 +300,7 @@ class Dataset:
         (which include mask, inpainting operator and the inpaint flag)."""
         st = self.stack
         h = hashlib.sha256(json.dumps(dict(v=CACHE_VERSION, id=self.id, data=self.fingerprint, grid=st.grid,
+                                           nav=[list(r.nav_shape) for r in st.readers],
                                            shifts=st.scan_shifts.tolist(), offsets=st.dp_offsets.tolist(),
                                            inpaint=bool(inpaint)), sort_keys=True, default=str).encode())
         for w in st.pose_weights(np.asarray(weight).reshape(-1, self.n_sig), inpaint):

@@ -113,3 +113,10 @@ def test_nan_in_the_data_is_not_lost(tmp_path):
     assert np.isnan(out[0, 1, 0]) and np.isfinite(out).sum() == 3
     acc = r.sum_frames(0, 2, 0, 2)[0].reshape(4, 40)
     assert np.isnan(acc[2, 17]) and np.isfinite(acc).sum() == 159
+
+
+def test_one_frame_never_waits_for_a_running_virtual_image(tmp_path, vol, monkeypatch):
+    monkeypatch.setattr(frames, "SERIAL_PIXELS", 10)                    # as if the detector were huge
+    r = reader(write(tmp_path / "f.raw", vol, "<u2"), "<u2")
+    with kernels.KERNEL_LOCK:
+        assert np.array_equal(r.sum_frames(1, 2, 3, 4)[0], vol[1, 3].ravel())

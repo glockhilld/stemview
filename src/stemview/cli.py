@@ -26,7 +26,7 @@ Exit codes: 0 ok, 1 error (`stemview: error: ...` on stderr; commands that print
 Each CONFIG is a dataset TOML (format v1: `schema = 1`, one dataset per file; or a pre-v1 file with
 ``[[dataset]]`` tables, deprecated), a directory whose ``*.toml`` files are all loaded (in sorted order), or a data
 file (HDF5 / EMD, .npy, EMPAD .raw, Merlin .mib, raw_csr descriptor, raw binary), opened with default settings;
-``--source KEY=VALUE`` sets options of its reader, e.g. ``--source scan=[256,256]``.
+``--source KEY=VALUE`` sets options of its reader, e.g. ``--source scan=256,256``.
 A dataset whose config or data is broken is reported and skipped; `serve` fails only if no dataset loads.
 """
 from __future__ import annotations
@@ -35,6 +35,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -48,7 +49,7 @@ log = logging.getLogger("stemview")
 def config_files(args) -> list[Path]:
     """Expand CONFIG arguments: a file is used as is (a data file may carry an internal path, scan.h5:/data), a
     directory contributes the configs among its ``*.toml`` files (sorted)."""
-    from .config import is_config
+    from .config import toml_kind
     from .core.cache import file_part
 
     files = []
@@ -59,7 +60,7 @@ def config_files(args) -> list[Path]:
             if not found:
                 raise ConfigError(f"no *.toml files in directory {arg} (name a data file itself to open it)")
             for f in found:
-                if is_config(f):
+                if toml_kind(f) in ("config", "broken"):                         # broken: reported when it is read
                     files.append(f)
                 else:
                     log.warning("%s: not a stemview config (no `schema = 1`, no [[dataset]] tables), skipped", f)
@@ -71,12 +72,15 @@ def config_files(args) -> list[Path]:
 
 
 def source_options(pairs) -> dict:
-    """``--source KEY=VALUE``: VALUE as in TOML; what is not valid TOML is a string (dtype=<u2)."""
+    """``--source KEY=VALUE``: VALUE as in TOML, or a plain string (dtype=uint16), or numbers separated by commas
+    (scan=256,256: needs no quotes in any shell)."""
     out = {}
     for pair in pairs or ():
         key, eq, value = pair.partition("=")
         if not eq or not key.strip().isidentifier():
-            raise ConfigError(f"--source {pair!r}: expected KEY=VALUE, e.g. scan=[256,256]")
+            raise ConfigError(f"--source {pair!r}: expected KEY=VALUE, e.g. scan=256,256")
+        if re.fullmatch(r"\s*\d+(\s*,\s*\d+)+\s*", value):
+            value = f"[{value}]"
         try:
             out[key.strip()] = tomllib.loads(f"v = {value}")["v"]
         except tomllib.TOMLDecodeError:
@@ -305,8 +309,8 @@ def cmd_calibrate(a) -> int:
 
 def _source_arg(p):
     p.add_argument("--source", action="append", metavar="KEY=VALUE",
-                   help="reader option for a data file given instead of a config, e.g. scan=[256,256], flyback=1, "
-                        "dtype=<u2 (repeat for several)")
+                   help="reader option for a data file given instead of a config, e.g. scan=256,256, flyback=1, "
+                        "dtype=uint16 (repeat for several)")
 
 
 def _query_parser(sub, name, func, text, description):
@@ -470,6 +474,12 @@ def main(argv=None) -> int:
         if getattr(a, "json", False):
             _emit(dict(ok=False, error=str(e)))
         print(f"stemview: error: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:                     # noqa: BLE001  a bug: scripts still get their JSON object
+        if not quiet:
+            raise
+        log.error("unexpected error", exc_info=True)
+        _emit(dict(ok=False, error=f"{type(e).__name__}: {e}"))
         return 1
 
 
