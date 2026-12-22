@@ -90,7 +90,7 @@ No linter is configured; match the surrounding style (line length ≤ 120, compa
 | `src/stemview/headless.py`, `render.py` | agent / script API behind `info`, `schema`, `dp`, `layer`, `virtual`; PNG writer (numpy + zlib) |
 | `src/stemview/config.py` | config format v1 (pydantic), array references, legacy conversion |
 | `src/stemview/data.py` | `Dataset` = readers + `core/` stack, correction, calibration + layers + plugins |
-| `src/stemview/readers/` | `Reader` protocol, `raw_csr.py`, `hdf5.py`; registry via entry points `stemview.readers` |
+| `src/stemview/readers/` | `Reader` protocol, `raw_csr.py`, `hdf5.py`, `frames.py` (dense flat files, mapped); registry via entry points `stemview.readers` |
 | `src/stemview/plugins/` | plugin interface, `spot_strain.py`; entry points `stemview.plugins` |
 | `src/stemview/core/kernels.py` | every numba kernel, and the lock they must be called with |
 | `src/stemview/detectors.py` | virtual detectors: description -> weights (`normalize_detector`, `detector_weight`) |
@@ -109,6 +109,9 @@ No linter is configured; match the surrounding style (line length ≤ 120, compa
 - **One implementation per concept.** Detector geometry lives in `detectors.py`, numba kernels in
   `core/kernels.py`; the
   client's colormap names are `config.CMAPS` / `render.CMAPS`. Do not fork them.
+- **numba**: never compile one function both serial and `parallel` with `cache=True` (the disk cache does not tell
+  them apart), and never pass a non-native array to a kernel (it may be read unswapped without an error).
+- **Performance**: compare `uv run python tools/bench.py --old OTHER_CHECKOUT` before and after touching a data path.
 - **Wire protocol** changes need `docs/protocol-v1.md`, `frontend/src/lib/protocol.ts` and `tests/test_protocol_v1.py`
   together; incompatible ones bump `PROTOCOL` (`src/stemview/protocol.py`).
 - **Tests compare against independent numpy references** (exact equality where counts are integers). Keep new

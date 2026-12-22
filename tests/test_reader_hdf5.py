@@ -298,7 +298,7 @@ def test_memory_budget_respected(tmp_path, dense, frames, chunks):
     with _h5(tmp_path) as f:
         f.create_dataset("data", data=dense, chunks=chunks, compression="gzip" if chunks else None)
     frame = dense[0, 0].nbytes
-    r = open_hdf5(str(tmp_path / "scan.h5"), chunk_mb=frames * frame / 2**20)
+    r = open_hdf5(str(tmp_path / "scan.h5"), chunk_mb=frames * frame / 2**20, mmap=False)    # not the mapped path
     spy = _Spy(r)
     ref = ArrayReader(dense)
     rng = np.random.default_rng(3)
@@ -445,3 +445,38 @@ def test_weights_shape_checked_and_close(tmp_path, dense):
             r.virtual_rows(np.zeros((1, 10), np.float32), 0, 1, 0, 1, np.zeros((1, 1, 1), np.float32))
         assert "HDF5Reader" in repr(r)
     assert not r._file.id.valid                                              # closed by the context manager
+
+
+# --------------------------------------------------------------------------- mapped (contiguous) data
+def test_contiguous_data_is_mapped(tmp_path, dense):
+    with _h5(tmp_path) as f:
+        f["data"] = dense
+    r, slow = open_hdf5(str(tmp_path / "scan.h5")), open_hdf5(str(tmp_path / "scan.h5"), mmap=False)
+    assert r.metadata["mapped"] and r.can_step and not slow.metadata["mapped"] and not slow.can_step
+    check_reader(r, dense)
+    check_reader(slow, dense)
+
+
+def test_only_frame_major_contiguous_data_is_mapped(tmp_path, dense):
+    """A detector-major file is contiguous too, but its frames are not; chunked data has no single offset."""
+    with _h5(tmp_path) as f:
+        f["data"] = dense.transpose(2, 3, 0, 1)
+    r = open_hdf5(str(tmp_path / "scan.h5"), axes="sy sx ny nx")
+    assert r._ds.id.get_offset() is not None and not r.metadata["mapped"]
+    check_reader(r, dense)
+    with h5py.File(tmp_path / "chunked.h5", "w") as f:
+        f.create_dataset("data", data=dense, chunks=(1, 1, *SIG))
+    r = open_hdf5(str(tmp_path / "chunked.h5"))
+    assert not r.metadata["mapped"]
+    check_reader(r, dense)
+
+
+def test_external_link_maps_the_file_that_holds_the_data(tmp_path, dense):
+    with h5py.File(tmp_path / "target.h5", "w") as f:
+        f["pad"] = np.arange(5000)
+        f["data"] = dense
+    with _h5(tmp_path) as f:
+        f["data"] = h5py.ExternalLink("target.h5", "/data")
+    r = open_hdf5(f"{tmp_path / 'scan.h5'}:/data")
+    assert r.metadata["mapped"]
+    check_reader(r, dense)

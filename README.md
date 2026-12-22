@@ -258,6 +258,7 @@ Several candidates (or none) is an error that lists the 4D datasets with shape a
 | `dataset` | — | internal path, instead of the `:/path` suffix |
 | `axes` | from the file | on-disk axis order (scan rows/cols `ny nx`, detector rows/cols `sy sx`), any permutation, e.g. `"sy sx ny nx"` or `"nx ny sx sy"` (column-major writers). Without it, EMD dim names (`R_x`/`Rx` vs `Q_x`/`Qx`/`k_x`) decide whether scan or detector axes come first; a file without such names is read as `"ny nx sy sx"` |
 | `chunk_mb` | `256` | memory budget per read in MiB (the raw tile plus its float32 copy for virtual images) |
+| `mmap` | `true` | map uncompressed, unchunked data directly instead of reading it through HDF5 (10–60× faster); `false` for disks where memory mapping is slow, e.g. a spinning disk under Windows |
 | `swmr` | `false` | open in SWMR read mode (a file that a SWMR writer is still appending to; the shape is read once) |
 
 `reader.metadata` carries the layout (`format`, `dataset`, `axes`, `chunks`, `compression`) and whatever
@@ -265,7 +266,8 @@ calibration the file holds: per-axis `dims` (`name`, `units`, `origin`, `step`) 
 `axis-i` groups, and the scalar entries of a py4DSTEM `Calibration` (`Q_pixel_size`, `Q_pixel_units`,
 `R_pixel_size`, …) under `calibration`.
 
-Performance: requests are read in tiles that respect `chunk_mb` and, for chunked datasets, the chunk grid along
+Performance: uncompressed, unchunked data in the default axis order is memory-mapped and goes straight through
+parallel kernels; it is the fastest layout, and the only HDF5 layout with live previews. Everything else is read in tiles that respect `chunk_mb` and, for chunked datasets, the chunk grid along
 the scan axes, so each chunk is decompressed once per pass; the dataset gets a chunk cache of a few chunks, so
 neighbouring single-frame reads hit the cache. Chunk shapes that keep a frame (or a short run of frames) per
 chunk, e.g. `(1, 1, sy, sx)`, give the fastest single-frame reads. h5py runs every HDF5 call (reads and
@@ -313,7 +315,7 @@ locks, set `HDF5_USE_FILE_LOCKING=FALSE`.
 | `src/stemview/headless.py`, `render.py` | data access without a server (for scripts and AI agents); PNG output |
 | `src/stemview/daemon.py` | background servers: `serve --detach`, `stop`, `status` (pid and log files) |
 | `src/stemview/config.py` | config format v1 (pydantic models, array references), legacy conversion |
-| `src/stemview/readers/` | `Reader` protocol and registry; `raw_csr.py`, `hdf5.py`; `testing.py` (conformance check) |
+| `src/stemview/readers/` | `Reader` protocol and registry; `raw_csr.py`, `hdf5.py`, `frames.py` (dense frames in flat files); `testing.py` (conformance check) |
 | `src/stemview/core/` | `kernels.py` (every numba kernel), `stack.py` (multi-pose alignment), `correction.py` (mask / inpainting), `calibration.py` (centre, k units, electron wavelength), `cache.py` (virtual-image disk cache) |
 | `src/stemview/data.py` | `Dataset`: readers + stack + correction + calibration + layers |
 | `src/stemview/layers.py` | real-space layers (2D maps on the dataset grid) |
