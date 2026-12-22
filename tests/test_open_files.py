@@ -141,16 +141,42 @@ def test_scan_shape_that_does_not_fit_is_an_error(kw, msg):
         scan_shape(**kw)
 
 
-def test_unused_frames_are_mentioned(caplog):
-    with caplog.at_level(logging.WARNING, "stemview"):
-        assert scan_shape(14, scan=[3, 4], name="s.mib") == ((3, 4), "option")
-    assert "s.mib: 2 frames after the scan" in caplog.text
+def test_leftover_frames():
+    """A few after an explicit scan are fine and shown; one per row (a forgotten flyback) would shear the image."""
+    assert scan_shape(14, scan=[3, 4]) == ((3, 4), "option, 2 frames at the end unused")
+    for scan in ([256, 256], [256, 255]):
+        with pytest.raises(ValueError, match="uses only .* of 65792 frames"):
+            scan_shape(65792, scan=scan)
+    with pytest.raises(ValueError, match=r"with flyback = 1"):
+        scan_shape(10 * 257, scan=[10, 256])
+
+
+def test_leftover_bytes(tmp_path, vol, caplog):
+    """A forgotten header shifts every pattern of a raw file: refused. A cut last frame of a known format: warned."""
+    p = tmp_path / "h.bin"
+    p.write_bytes(bytes(100) + vol.astype("<u2").tobytes())
+    with pytest.raises(ValueError, match="100 bytes are left over"):
+        open_frames(str(p), dtype="<u2", sig=[16, 12])
+    check_reader(open_frames(str(p), dtype="<u2", sig=[16, 12], offset=100), vol)
+    p.write_bytes(b"".join(f.astype("<u2").tobytes() + bytes(6) for f in vol.reshape(-1, *SIG)))      # gap after the last
+    check_reader(open_frames(str(p), dtype="<u2", sig=[16, 12], gap=6), vol)
+    m = write_mib(tmp_path / "cut.mib", vol.reshape(-1, *SIG))
+    m.write_bytes(m.read_bytes()[:-10])
+    assert open_frames(str(m), scan=[5, 7]).count == 35
+    assert "last frame is incomplete" in caplog.text
 
 
 # --------------------------------------------------------------------------- commands
 def run(capsys, *argv):
     code = cli.main([str(a) for a in argv])
     return code, json.loads(capsys.readouterr().out)
+
+
+def test_stack_options_need_a_stack(tmp_path, vol):
+    np.save(tmp_path / "a.npy", vol)
+    for kw in (dict(scan=[6, 6]), dict(skip_frames=1), dict(flyback=1)):
+        with pytest.raises(ValueError, match="are for 3D stacks"):
+            open_frames(str(tmp_path / "a.npy"), **kw)
 
 
 def test_every_command_takes_a_data_file(tmp_path, vol, capsys):
@@ -185,11 +211,32 @@ def test_source_options(tmp_path, vol, capsys):
     assert code == 1 and "--source is for data files" in out["errors"][0]
 
 
+def test_reader_and_shell_safe_options(tmp_path, vol, capsys):
+    """scan=4,9 needs no quotes in any shell; a described raw file may have any suffix; `reader` picks the reader;
+    whatever goes wrong, stdout holds one JSON object."""
+    p = tmp_path / "a.dat"
+    p.write_bytes(vol.astype("<u2").tobytes())
+    code, out = run(capsys, "info", p, "--source", "dtype=uint16", "--source", "sig=16,12", "--source", "scan=4,9")
+    assert code == 0 and out["datasets"][0]["shape"] == [4, 9]
+    np.save(tmp_path / "b.npy", vol)
+    (tmp_path / "b.npy").rename(tmp_path / "b.xyz")
+    assert run(capsys, "info", tmp_path / "b.xyz", "--source", "reader=frames")[0] == 0
+    code, out = run(capsys, "info", tmp_path / "b.xyz", "--source", "poses=1")
+    assert code == 1 and "poses" in out["errors"][0]
+
+
+def test_unexpected_errors_are_json_too(tmp_path, vol, capsys, monkeypatch):
+    np.save(tmp_path / "a.npy", vol)
+    monkeypatch.setattr("stemview.headless.dp", lambda *a: 1 / 0)
+    code, out = run(capsys, "dp", tmp_path / "a.npy", "--y", 0, "--x", 0)
+    assert code == 1 and out == dict(ok=False, error="ZeroDivisionError: division by zero")
+
+
 def test_named_files_that_are_no_data_are_errors(tmp_path, capsys):
     """`info` used to answer ok: true with no datasets for a TOML that is not a config."""
     (tmp_path / "x.toml").write_text("a = 1\n")
     (tmp_path / "x.png").write_bytes(b"\x89PNG....")
-    for name, msg in (("x.toml", "x.toml"), ("x.png", "neither a stemview config nor a data file"),
+    for name, msg in (("x.toml", "`schema = 1` is missing"), ("x.png", "neither a stemview config nor a data file"),
                       ("missing.h5", "config not found")):
         code = cli.main(["info", str(tmp_path / name)])
         out = json.loads(capsys.readouterr().out)
@@ -218,6 +265,37 @@ def test_init_writes_a_config_that_means_the_same(tmp_path, vol, capsys):
     assert code == 1 and "--force" in out["error"]
     code, out = run(capsys, "init", out_toml)
     assert code == 1 and "is a config already" in out["error"]
+
+
+def test_init_output(tmp_path, vol, capsys):
+    """Creates the directory, cleans the id, follows symlinks, and never overwrites the data it describes."""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "other" / "cfg").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "other" / "cfg")
+    np.save(tmp_path / "data" / "s#1.npy", vol)
+    src = tmp_path / "data" / "s#1.npy"
+    for out in (tmp_path / "new" / "dir" / "s#1.toml", tmp_path / "link" / "s.toml"):
+        assert run(capsys, "init", src, "-o", out)[0] == 0
+        code, info = run(capsys, "info", out)
+        assert code == 0 and info["datasets"][0]["shape"] == [6, 6], info
+    desc = write_raw_csr(tmp_path, "csr", vol)
+    before = desc.read_text()
+    for argv, msg in ((["init", src, "-o", tmp_path / "noext"], ".toml"), (["init", tmp_path / "data"], "is a directory"),
+                      (["init", desc, "-o", desc, "--force"], "the data file itself")):
+        code, out = run(capsys, *argv)
+        assert code == 1 and msg in out["error"]
+    assert desc.read_text() == before
+
+
+def test_a_new_header_next_to_the_data_invalidates_cached_images(tmp_path, vol):
+    """The scan shape of a pose comes from its .hdr, which the fingerprint of the data file does not cover."""
+    p = write_mib(tmp_path / "m.mib", vol.reshape(-1, *SIG))
+    cfg = dict(schema=1, id="m", source=dict(reader="frames", poses=[str(p)]), align=dict(grid=[0, 4, 0, 6]))
+    w = np.ones((1, *SIG), np.float32)
+    a = Dataset(cfg)
+    p.with_suffix(".hdr").write_text("HDR,\t\nScanX:\t9\nScanY:\t4\nEnd\t\n")
+    b = Dataset(cfg)
+    assert a.shape == b.shape and a.fingerprint == b.fingerprint and a.virtual_key(w) != b.virtual_key(w)
 
 
 def test_calibration_comes_from_the_file_unless_the_config_says_so(tmp_path, vol, capsys):

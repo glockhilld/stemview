@@ -364,20 +364,23 @@ def read_legacy(path) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- loading
-def is_config(path) -> bool:
-    """Is this TOML file a dataset config (or too broken to tell), not e.g. a raw_csr descriptor?"""
+def toml_kind(path) -> str | None:
+    """"config", "raw_csr" (a descriptor: a data file), None (some other TOML) or "broken"."""
     try:
         data = tomllib.loads(Path(path).read_text())
     except (tomllib.TOMLDecodeError, OSError, UnicodeDecodeError):
-        return True
-    return "schema" in data or "dataset" in data
+        return "broken"
+    return "config" if "schema" in data or "dataset" in data else "raw_csr" if data.keys() & {"params", "raw_csr"} else None
 
 
 def read_config(path, options=None) -> list[DatasetConfig | ConfigError]:
     """All datasets of one config file, each validated on its own: a bad one does not hide the others. A data file
     (or raw_csr descriptor) is a dataset of its own; `options` are reader options for it."""
     file = file_part(str(path))
-    if not file.lower().endswith(".toml") or not is_config(file):
+    kind = toml_kind(file) if file.lower().endswith(".toml") else "data"
+    if kind is None:
+        return [ConfigError(f"{path}: not a stemview config: `schema = 1` is missing")]
+    if kind in ("data", "raw_csr"):
         try:
             return [parse_v1(data_config(path, options), str(path), os.getcwd())]
         except ConfigError as e:
@@ -474,11 +477,19 @@ def _toml_value(v) -> str:
 
 def data_config(location, options=None) -> dict:
     """The v1 dict of a dataset that is just a data file (`location`, may carry an internal path): the reader found
-    from the file, `options` for it, everything else default."""
-    file = file_part(str(location))
-    ident = re.sub(r"[/?#]+", "_", Path(file).stem) or "data"
-    return dict(schema=1, id=ident, source=dict(reader=reader_for(location), poses=[os.path.abspath(file) +
-                str(location)[len(file):]], **(options or {})))
+    from the file (or named in `options`), `options` for it, everything else default."""
+    options, file = dict(options or {}), file_part(str(location))
+    if "poses" in options:
+        raise ConfigError(f"{location}: --source poses: the data file is the pose; write a config for several")
+    described = "frames" if options.keys() & {"dtype", "sig"} else None       # a raw binary, whatever its suffix
+    reader = options.pop("reader", None) or described or reader_for(location)
+    return dict(schema=1, id=url_id(Path(file).stem),
+                source=dict(reader=reader, poses=[os.path.abspath(file) + str(location)[len(file):]], **options))
+
+
+def url_id(name: str) -> str:
+    """A dataset id made from a file name."""
+    return re.sub(r"[/?#]+", "_", name) or "data"
 
 
 def dump_toml(d: dict) -> str:

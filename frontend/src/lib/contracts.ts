@@ -90,8 +90,8 @@ export interface DatasetSocket {
   /** A coarse image for a detector being dragged: one in flight, the newest waits (those between are skipped). */
   requestPreview(dets: Detector[], inpaint: boolean): number;
   /** Makes the finished virtual image a session layer (answer: handlers.kept) / removes such a layer. */
-  keep(): void;
-  drop(layer: string): void;
+  keep(image: number): number;                  // image: rid of its request; an error comes back with the returned rid
+  drop(layer: string): void;                    // (a layer that is gone already is no error)
   cancelVirtual(): void;
   clearCache(): void;
   close(): void;                                // detaches handlers first: no callbacks after close()

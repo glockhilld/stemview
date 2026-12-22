@@ -7,7 +7,7 @@
 
 Scan shape: ``scan = [ny, nx]``, or what the file (or its .hdr / .xml neighbour) or its name says, or a square. The
 number of frames has to agree, otherwise the error lists shapes that would fit: a wrong scan shape shears the image
-without looking like an error. ``skip_frames`` drops frames at the start, ``flyback`` at the end of every scan row.
+without looking like an error. (With an explicit `scan`, a few frames after the last row may be left over.) ``skip_frames`` drops frames at the start, ``flyback`` at the end of every scan row.
 The detector is shown as stored (no flips). File layouts: LiberTEM (MIT) and the vendors' documentation.
 """
 from __future__ import annotations
@@ -46,6 +46,16 @@ def open_frames(location: str, *, scan=None, skip_frames: int = 0, flyback: int 
         raise ValueError(f"{location}: unknown layout. For a raw binary file give dtype and sig, e.g. dtype = \"<u2\", "
                          "sig = [256, 256] (and offset / gap: bytes before the first frame / between frames)")
     data = map_frames(path, fmt["dtype"], fmt["sig"], fmt.get("offset", 0), fmt.get("gap", 0))
+    frame = math.prod(fmt["sig"]) * np.dtype(fmt["dtype"]).itemsize
+    rest = path.stat().st_size - fmt.get("offset", 0) - data["count"] * (frame + fmt.get("gap", 0)) + fmt.get("gap", 0)
+    if rest not in (0, fmt.get("gap", 0)):
+        if fmt["format"] == "raw":
+            raise ValueError(f"{rest} bytes are left over after {data['count']} frames of {frame} bytes: is offset, gap, "
+                             "sig or dtype wrong?")
+        log.warning("%s: the last frame is incomplete (%d bytes), it is not used", path, rest)
+    if fmt["format"] == "npy" and fmt["scan"] and (scan is not None or skip_frames or flyback):
+        raise ValueError(f"scan, skip_frames and flyback are for 3D stacks; {location} has shape "
+                         f"{(*fmt['scan'][0], *fmt['sig'])}")
     nav, rule = scan_shape(data["count"], scan, fmt.get("scan"), path.name, skip_frames, flyback)
     r = FrameReader(nav, fmt["sig"], **data, skip=skip_frames, flyback=flyback, files=[path])
     r.metadata = dict(format=fmt["format"], file=str(path), dtype=str(np.dtype(fmt["dtype"])), frames=r.count,
@@ -73,9 +83,10 @@ def scan_shape(frames: int, scan=None, hint=None, name="", skip=0, flyback=0) ->
             raise ValueError(f"scan must be [ny, nx], got {scan!r}") from None
         if ny < 1 or nx < 1 or need(ny, nx) > left:
             raise ValueError(f"scan = [{ny}, {nx}] needs {need(ny, nx)} frames, there are {left}. {_suggest(left)}")
-        if left > ny * (nx + flyback):
-            log.warning("%s: %d frames after the scan of %d x %d are not used", name, left - ny * (nx + flyback), ny, nx)
-        return (ny, nx), "option"
+        rest = max(0, left - ny * (nx + flyback))
+        if rest >= min(ny, nx + flyback):                            # one frame too many per row, or whole rows
+            raise ValueError(f"scan = [{ny}, {nx}] uses only {left - rest} of {left} frames. {_suggest(left, (ny, nx))}")
+        return (ny, nx), "option" + (f", {rest} frames at the end unused" if rest else "")
     m = re.search(r"x(\d+)_y(\d+)", name)
     for said in (hint, ((int(m[2]), int(m[1])), "file name") if m else None):
         if said is not None:

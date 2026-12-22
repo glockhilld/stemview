@@ -175,10 +175,12 @@ class HDF5Reader:
         """FrameReader arguments that map the data, if the frames lie in the file one after the other."""
         ds = self._ds
         offset = ds.id.get_offset()             # None: chunked, compact, external storage, virtual or never written
-        if ds.chunks is not None or offset is None:
+        if ds.chunks is not None or offset is None or \
+                not h5py.h5t.py_create(ds.dtype, logical=True).equal(ds.id.get_type()):     # e.g. 12-bit integers
             return None
         n = int(np.prod(ds.shape[:-2]))         # ds.file: an external link leads to another file
-        return dict(map_frames(ds.file.filename, ds.dtype, ds.shape[-2:], offset), count=n)
+        data = map_frames(ds.file.filename, ds.dtype, ds.shape[-2:], offset)
+        return dict(data, count=n) if data["count"] >= n else None          # else a truncated file: HDF5 reports it
 
     def _use(self, r: FrameReader):
         """Let `r` answer the Reader methods."""

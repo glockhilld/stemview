@@ -12,7 +12,7 @@ Every command below prints **exactly one JSON object on stdout**; logs and warni
 ```bash
 stemview info                      # version, protocol, installed readers / plugins
 stemview info CONFIG ...           # + per dataset: id, shape [ny, nx], sig [sy, sx], calib, layers, presets
-stemview info scan.h5              # CONFIG may be a data file everywhere; reader options: --source scan=[256,256]
+stemview info scan.h5              # CONFIG may be a data file everywhere; reader options: --source scan=256,256
 stemview init scan.mib -o scan.toml    # write the config of a data file (then add calibration, masks, maps)
 stemview schema                    # JSON Schema: config format v1, plugin options, detector kinds
 stemview dp CONFIG --y Y --x X [--h H --w W] [--pose K ...] [--no-inpaint] [-o OUT.npy|OUT.png]
@@ -29,7 +29,7 @@ Recipes:
 |---|---|
 | Is this config valid? Why not? | `stemview info CONFIG` → `ok`, `errors` (each `file: field: problem`); exit 1 if any |
 | Open a file without a config | `stemview info FILE` → `.datasets[0].shape`, `.sig`, `.scan_from` (check `assumed square` with the user), `.source.metadata` |
-| "N frames, and nothing says how they form a scan" | pick one of the shapes in the message with the user: `--source scan=[ny,nx]`, `--source flyback=1` |
+| "N frames, and nothing says how they form a scan" | pick one of the shapes in the message with the user: `--source scan=NY,NX`, `--source flyback=1` |
 | Which keys may a config have? | `stemview schema` → `.config`, `.plugins.<type>`; commented examples in `examples/` |
 | Look at a diffraction pattern | `stemview dp CONFIG --y 50 --x 500 -o dp.png`, then open `dp.png` |
 | Sum of a region (ROI) | add `--h 20 --w 30` (rectangle from `(y, x)`); the whole scan = PACBED |

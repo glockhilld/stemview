@@ -567,14 +567,17 @@ describe("virtual images", () => {
 
   it("keep and drop go to the server; kept is reported", () => {
     const { s, log, ws } = live();
-    s.keep();
-    expect(ws.sent.at(-1)).toMatchObject({ op: "keep" });
+    const rid = s.keep(7);
+    expect(ws.sent.at(-1)).toEqual({ op: "keep", rid, image: 7 });
     ws.frame({ op: "kept", rid: ws.sent.at(-1).rid, layers: ["virtual_1_0"], names: ["v"] });
     expect(log.kept.map((h) => h.layers)).toEqual([["virtual_1_0"]]);
     s.drop("virtual_1_0");
     expect(ws.sent.at(-1)).toMatchObject({ op: "drop", layer: "virtual_1_0" });
-    ws.frame({ op: "dropped", rid: ws.sent.at(-1).rid, layer: "virtual_1_0" });
+    ws.error(ws.sent.at(-1).rid, "ValueError: not a kept virtual image");       // gone already: what was wanted
     expect(log.error).toEqual([]);
+    const again = s.keep(7);
+    ws.error(again, "ValueError: no finished virtual image to keep");
+    expect(log.error.map((e) => e.rid)).toEqual([again]);
   });
 
   it("checks the number of detectors", () => {

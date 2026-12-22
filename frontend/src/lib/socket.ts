@@ -83,6 +83,7 @@ export class DatasetSocket implements DatasetSocketApi {
   private decoding = new Map<string, Req>();
   private prefetchList: DpQuery[] = [];
   private virt: VirtualJob | null = null;
+  private keepRid: number | null = null;            // the keep request that waits for its answer
   private nextPreview: VirtualJob | null = null;    // waits for the preview in flight
   private virtGen = 0;                    // bumped by every new / cancelled / failed virtual job
 
@@ -247,8 +248,10 @@ export class DatasetSocket implements DatasetSocketApi {
     if (job?.sent && this.open) this.ws!.send(JSON.stringify({ op: "cancel" }));
   }
 
-  keep(): void {
-    if (this.open) this.ws!.send(JSON.stringify({ op: "keep", rid: ++this.rid }));
+  keep(image: number): number {
+    const rid = ++this.rid;
+    if (this.open) this.ws!.send(JSON.stringify({ op: "keep", rid: (this.keepRid = rid), image }));
+    return rid;
   }
 
   drop(layer: string): void {
@@ -384,6 +387,9 @@ export class DatasetSocket implements DatasetSocketApi {
     } else if (this.virt && rid === this.virt.rid) {
       this.virt = this.nextPreview = null;
       this.virtGen++;
+      route = true;
+    } else if (rid != null && rid === this.keepRid) {
+      this.keepRid = null;
       route = true;
     } else {
       route = rid == null;                                // else: an error of a superseded request

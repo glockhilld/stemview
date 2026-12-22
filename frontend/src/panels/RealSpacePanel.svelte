@@ -70,7 +70,7 @@
       <Select label="map" value={v.layerId ?? ""} groups={layerGroups} maxWidth="190px"
               onchange={(id) => { void v.selectLayer(id); }} />
       {#if v.layerMeta?.group === "virtual"}
-        <button type="button" class="ghost icon" aria-label="remove this virtual image" title="remove this virtual image"
+        <button type="button" class="ghost icon" aria-label="remove this virtual image" title="remove this virtual image" disabled={v.status.state !== "live"}
                 onclick={() => v.dropLayer(v.layerMeta!.id)}><Icon name="close" /></button>
       {/if}
     {/if}

@@ -120,7 +120,7 @@
       <button type="button" class="ghost icon" aria-label="cancel the virtual image" title="cancel"
               onclick={() => v.cancelVirtual()}><Icon name="close" /></button>
     {/if}
-    <button type="button" class="primary" disabled={v.live?.state !== "exact"}
+    <button type="button" class="primary" disabled={!v.canKeep}
             title="keep this virtual image as a map of its own (otherwise the next detector replaces it)"
             onclick={() => v.keep()}>keep</button>
   </Toolbar>

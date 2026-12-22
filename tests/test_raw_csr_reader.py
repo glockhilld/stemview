@@ -90,6 +90,7 @@ def test_dtypes_numba_cannot_read(tmp_path, vol, dtypes):
     v = (vol > 0).astype(np.float32) if dv == "|b1" else vol
     r = open_raw_csr(str(write_raw_csr(tmp_path, "p", v, indptr=ip, indices=ix, data=dv)))
     r.warmup()
+    assert not r.can_step                                             # a preview would convert the whole scan
     check_reader(r, v)
 
 

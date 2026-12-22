@@ -64,7 +64,8 @@ def fit_disk(pattern, centre=None, masked=None) -> dict:
     def no(reason, **kw):
         return dict(ok=False, reason=reason, **kw)
     img = np.nan_to_num(np.asarray(pattern, np.float64), posinf=0, neginf=0)
-    img = ndimage.gaussian_filter(ndimage.median_filter(img, 3), 1)         # single hot pixels, then counting noise
+    clean = ndimage.median_filter(img, 3)                                   # single hot pixels
+    img = ndimage.gaussian_filter(clean, 1)                                 # counting noise
     sy, sx = img.shape
     seed = np.unravel_index(np.argmax(img), img.shape) if centre is None else \
         tuple(int(np.clip(round(c), 0, n - 1)) for c, n in zip(centre, img.shape))
@@ -88,14 +89,19 @@ def fit_disk(pattern, centre=None, masked=None) -> dict:
     if area < 1.5:
         return no("a sharp spot, not a disk", radius_area=round(area, 2))
 
-    n = np.bincount(np.round(r).astype(int).ravel())
-    prof = np.bincount(np.round(r).astype(int).ravel(), img.ravel()) / np.maximum(n, 1)
+    ring = np.round(r).astype(int).ravel()
+    n = np.bincount(ring)
+    rad, prof = (np.bincount(ring, a.ravel())[n > 0] / n[n > 0] for a in (r, clean))    # (ring 0 may hold no pixel)
+    top = max(top, float(np.median(clean[r <= max(0.7 * area, 1)])))        # smoothing lowers a small disk
     prof = (prof - bottom) / max(top - bottom, 1e-300)
 
     def crossing(h):
-        """Radius where the profile first falls below h (linear interpolation)."""
-        i = int(np.argmax(prof < h))
-        return float(i - 1 + (prof[i - 1] - h) / (prof[i - 1] - prof[i])) if i > 0 else 0.0
+        """Radius where the profile falls below h for good, looking no further than the disk's surroundings (linear
+        interpolation). From the outside inwards, since the middle of the disk may be dark."""
+        i = np.flatnonzero((prof[:-1] >= h) & (rad[:-1] <= 1.5 * area + 1))
+        i = int(i[-1]) if len(i) else 0
+        a, b = prof[i], prof[i + 1]
+        return float(rad[i] + (rad[i + 1] - rad[i]) * min(max((a - h) / (a - b), 0), 1)) if a > b else float(rad[i])
     radius, edge = crossing(0.5), crossing(0.2) - crossing(0.8)
     out = dict(centre=[round(cy, 2), round(cx, 2)], radius=round(radius, 2), radius_area=round(area, 2),
                edge=round(edge, 2))

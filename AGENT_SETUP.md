@@ -74,7 +74,7 @@ poses and need `[align]` values from the user. Unrelated scans get one config fi
 For one data file, let stemview write it, then check and complete it:
 
 ```bash
-stemview init /data/scan.mib -o configs/scan.toml          # reader options: --source scan=[256,256] --source flyback=1
+stemview init /data/scan.mib -o configs/scan.toml          # reader options: --source scan=256,256 --source flyback=1
 ```
 
 The JSON shows the scan shape and what it was taken from (`dataset.scan_from`). `assumed square` is a guess: ask the

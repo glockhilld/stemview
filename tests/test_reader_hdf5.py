@@ -523,3 +523,27 @@ def test_external_link_maps_the_file_that_holds_the_data(tmp_path, dense):
     r = open_hdf5(f"{tmp_path / 'scan.h5'}:/data")
     assert r.metadata["mapped"]
     check_reader(r, dense)
+
+
+def test_integers_with_unusual_precision_are_not_mapped(tmp_path):
+    """h5py calls a 12-bit integer uint16; its bytes only mean that after HDF5 has converted them."""
+    v = np.random.default_rng(0).integers(0, 4096, (3, 4, 8, 8)).astype(np.uint16)
+    t = h5py.h5t.STD_U16LE.copy()
+    t.set_precision(12)
+    t.set_offset(4)
+    with _h5(tmp_path) as f:
+        d = h5py.h5d.create(f.id, b"data", t, h5py.h5s.create_simple(v.shape))
+        d.write(h5py.h5s.ALL, h5py.h5s.ALL, v)
+    r = open_hdf5(str(tmp_path / "scan.h5"))
+    assert r._ds.id.get_offset() is not None and not r.metadata["mapped"]
+    check_reader(r, v)
+
+
+def test_data_at_an_odd_offset_is_mapped(tmp_path, dense):
+    with _h5(tmp_path) as f:
+        f["first"] = np.zeros(3, np.uint8)
+        f["data"] = dense
+    r = open_hdf5(str(tmp_path / "scan.h5"))
+    r.warmup()
+    assert r._ds.id.get_offset() % 2 == 1 and r.can_step
+    check_reader(r, dense)

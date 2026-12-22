@@ -247,7 +247,7 @@ def test_ws_virtual(run_server, synth, make_ds, name, det, inpaint, label):
     *progress, (fh, fp) = msgs
     assert len(progress) == 1                         # one block (ny < 16): one progress frame, then final
     for ph, pp in progress:
-        assert set(ph) == {"op", "rid", "k", "done", "total", "final", "shape", "ranges"}
+        assert set(ph) == {"op", "rid", "k", "done", "total", "final", "shape", "ranges", "names"}
         assert ph["op"] == "virtual" and ph["rid"] == 42 and ph["final"] is False and ph["k"] == 1
         assert ph["done"] == ny and ph["total"] == ny and ph["shape"] == [ny, nx]
         snap = np.frombuffer(pp, "<f4").reshape(ny, nx)

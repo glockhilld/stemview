@@ -87,6 +87,7 @@ class RawCSRReader:
         self._kidx = _kernel_dtype(self.idx.dtype, "indices", src)
         self._kval = _kernel_dtype(self.val.dtype, "data", src)
         self._convert = self._kidx != self.idx.dtype or self._kval != self.val.dtype
+        self.can_step = not self._convert       # converting reads every event, however coarse the preview
         self._src = src
         if len(ptr) != n + 1 or ptr[0] != 0 or ptr[-1] != len(self.val) or len(self.idx) != len(self.val) \
                 or (np.diff(ptr) < 0).any():
@@ -119,8 +120,6 @@ class RawCSRReader:
                                  f"the {self.sig_shape} detector (0..{self.n_sig - 1})")
             acc += cnt
         return acc, (b - a) * (d - c)
-
-    can_step = True
 
     def virtual_rows(self, weights, y0, y1, x0, x1, out, step=1):
         if weights.ndim != 2 or weights.shape[1] != self.n_sig:

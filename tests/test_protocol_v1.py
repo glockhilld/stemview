@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import struct
+import threading
 import time
 
 import numpy as np
@@ -376,7 +377,7 @@ def test_virtual_multi_equals_single(make_ds):
     ref = ds.virtual(np.stack([detector_weight(d, ds) for d in DETS]))
     assert ref.shape == (K, ny, nx)
     for ph, pp in progress:
-        assert set(ph) == {"op", "rid", "k", "done", "total", "final", "shape", "ranges"}
+        assert set(ph) == {"op", "rid", "k", "done", "total", "final", "shape", "ranges", "names"}
         assert ph["k"] == K and ph["final"] is False and ph["shape"] == [ny, nx] and len(ph["ranges"]) == K
         assert len(pp) == 4 * K * ny * nx
         assert np.array_equal(images(ph, pp)[:, :ph["done"]], ref[:, :ph["done"]])
@@ -553,6 +554,7 @@ def test_preview_step_follows_the_speed(make_ds, monkeypatch):
             time.sleep(0.06)
         return real(w, inpaint, step)
     monkeypatch.setattr(ds.stack, "preview", slow)
+    monkeypatch.setattr(server, "PREVIEW_LINES", 6 / 5)                  # a 6 x 9 scan: up to step 8
 
     async def go(base, client):
         conn = await ws(base, "single")
@@ -561,6 +563,10 @@ def test_preview_step_follows_the_speed(make_ds, monkeypatch):
         conn.close()
     run({"single": ds}, go)
     assert steps == [1, 2, 4, 8, 4, 2, 1]
+    steps.clear()
+    monkeypatch.setattr(server, "PREVIEW_LINES", 3)                      # at least three rows stay
+    run({"single": ds}, go)
+    assert steps == [1, 2, 2, 2, 1, 1, 1]
 
 
 def test_preview_refused_without_steps(make_ds, monkeypatch):
@@ -587,7 +593,9 @@ def test_keep_and_drop(make_ds):
         early = await ask(conn, dict(op="keep", rid=1))
         fh, fp = (await virtual(conn, dict(op="virtual", rid=2, det=DETS[0], keep=False)))[-1]
         assert list(ds.layers) == before
-        kept, _ = await ask(conn, dict(op="keep", rid=3))
+        stale = await ask(conn, dict(op="keep", rid=30, image=1))
+        assert stale[0]["op"] == "error" and stale[0]["rid"] == 30         # not the image the client is looking at
+        kept, _ = await ask(conn, dict(op="keep", rid=3, image=2))
         listed = [lay["id"] for lay in json.loads((await client.fetch(base + "/api/v1/datasets/")).body)[0]["layers"]]
         img = (await client.fetch(f"{base}/api/v1/datasets/single/layers/{kept['layers'][0]}")).body
         dropped, _ = await ask(conn, dict(op="drop", rid=4, layer=kept["layers"][0]))
@@ -602,3 +610,43 @@ def test_keep_and_drop(make_ds):
     assert dropped == dict(op="dropped", rid=4, layer=kept["layers"][0]) and list(ds.layers) == before
     for h, _ in (again, own):
         assert h["op"] == "error" and "not a kept virtual image" in h["message"]
+
+
+def test_closing_the_page_stops_its_job(make_ds, monkeypatch):
+    """Every visit to a dataset without maps starts an image; a closed tab must not block the next one."""
+    ds, seen = make_ds("single"), []
+
+    def virtual(w, inpaint=True, block=16, cancel=None, progress=None):
+        t0 = time.perf_counter()
+        while not cancel() and time.perf_counter() - t0 < 5:
+            time.sleep(0.01)
+        seen.append(time.perf_counter() - t0)
+        return None
+    monkeypatch.setattr(ds, "virtual", virtual)
+
+    async def go(base, client):
+        conn = await ws(base, "single")
+        await conn.write_message(json.dumps(dict(op="virtual", rid=1, det=DETS[0])))
+        await asyncio.sleep(0.1)
+        conn.close()
+        while not seen:
+            await asyncio.sleep(0.02)
+    run({"single": ds}, go)
+    assert seen[0] < 2
+
+
+def test_waiting_for_the_mean_pattern_does_not_stop_hovering(make_ds, monkeypatch):
+    slow, other = make_ds("single"), make_ds("bare")
+    release, real = threading.Event(), other.overview
+    monkeypatch.setattr(slow, "overview", lambda: (release.wait(10), real())[1])
+
+    async def go(base, client):
+        waiting = [asyncio.ensure_future(client.fetch(f"{base}/api/v1/datasets/single/detector")) for _ in range(6)]
+        await asyncio.sleep(0.1)
+        conn = await ws(base, "bare")
+        h, _ = await ask(conn, dict(op="dp", rid=1, y0=0, x0=1), timeout=3)
+        release.set()
+        conn.close()
+        await asyncio.gather(*waiting)
+        return h
+    assert run({"single": slow, "bare": other}, go)["op"] == "dp"

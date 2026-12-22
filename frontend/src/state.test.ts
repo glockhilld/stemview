@@ -17,7 +17,7 @@ class FakeSocket implements SocketLike {
   prefetches: DpQuery[][] = [];
   virtuals: { dets: Detector[]; inpaint: boolean; rid: number }[] = [];
   previews: { det: Detector; rid: number }[] = [];
-  kept = 0;
+  kept: number[] = [];
   dropped: string[] = [];
   cancelledDp = 0;
   cancelledVirtual = 0;
@@ -30,7 +30,7 @@ class FakeSocket implements SocketLike {
   requestVirtual(dets: Detector[], inpaint: boolean) { const rid = ++this.rid; this.virtuals.push({ dets, inpaint, rid }); return rid; }
   requestPreview(dets: Detector[]) { const rid = ++this.rid; this.previews.push({ det: dets[0], rid }); return rid; }
   cancelVirtual() { this.cancelledVirtual++; }
-  keep() { this.kept++; }
+  keep(image: number) { this.kept.push(image); return ++this.rid; }
   drop(layer: string) { this.dropped.push(layer); }
   close() { this.closed = true; }
   // ---- server side
@@ -43,18 +43,18 @@ class FakeSocket implements SocketLike {
     this.h.dp(f);
   }
   /** A frame of the virtual job `rid`: every pixel = rid (progress: only the first `done` rows, the rest 0). */
-  virtual(rid: number, kind: "preview" | "progress" | "final", done = 1) {
+  virtual(rid: number, kind: "preview" | "progress" | "final", done = 1, range: [number, number] = [0, 5]) {
     const [ny, nx] = this.ds.shape, final = kind !== "progress", rows = final ? ny : done;
     const image = new Float32Array(ny * nx);
     image.fill(rid, 0, rows * nx);
     this.h.virtual({
-      hdr: { op: "virtual", rid, k: 1, done: rows, total: ny, final, shape: [ny, nx], ranges: [[0, 5]],
-             ...(final ? { names: [`virtual: det ${rid}`], seconds: 1.5 } : {}), ...(kind === "preview" ? { preview: true, step: 2 } : {}) },
+      hdr: { op: "virtual", rid, k: 1, done: rows, total: ny, final, shape: [ny, nx], ranges: [range],
+             names: [`virtual: det ${rid}`], ...(final ? { seconds: 1.5 } : {}), ...(kind === "preview" ? { preview: true, step: 2 } : {}) },
       images: [image],
     });
   }
-  /** The server's answer to keep(). */
-  answerKeep(id: string, name: string) { this.h.kept({ op: "kept", rid: 99, layers: [id], names: [name] }); }
+  /** The server's answer to the last keep(). */
+  answerKeep(id: string, name: string, rid = this.rid) { this.h.kept({ op: "kept", rid, layers: [id], names: [name] }); }
 }
 
 const CALIB = { centre: [3, 4] as [number, number], k_per_px: 0.5, k_unit: "mrad" as const, ht_kv: 20, mrad_per_px: 0.5,
@@ -92,6 +92,7 @@ function deferred<T>(): Deferred<T> {
 let hash: ViewHash;
 let layerCalls: string[];
 let holdLayer: Map<string, Deferred<LayerImage>>;
+let holdDetector: Deferred<void> | null;
 let overlayFails: boolean;
 
 function deps(datasets = [A, B]): Deps {
@@ -105,6 +106,7 @@ function deps(datasets = [A, B]): Deps {
       return Promise.resolve(layerImage(meta, layer === "exx" ? -1 : 7, layer === "exx" ? [-2, 3] : [1, 9]));
     },
     fetchDetector: async (ds, sig) => {
+      await holdDetector?.promise;
       const n = sig[0] * sig[1], pacbed = new Float32Array(n).fill(100);
       return { pacbed, mask: new Uint8Array(n), hist: histogram(pacbed), ...auto };
     },
@@ -127,7 +129,8 @@ let v: Viewer;
 async function boot(h: ViewHash = {}, datasets?: DatasetMeta[]) {
   hash = h;
   v = new Viewer(deps(datasets));
-  await v.boot();
+  const ready = v.boot();
+  if (!holdDetector) await ready;
   await settle();
   return FakeSocket.last();
 }
@@ -136,6 +139,7 @@ beforeEach(() => {
   FakeSocket.all = [];
   layerCalls = [];
   holdLayer = new Map();
+  holdDetector = null;
   overlayFails = false;
   auto = { frames: null, fit: { ok: false, reason: "none" }, detectors: [] };
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -247,6 +251,18 @@ describe("point mode", () => {
     expect(s.cancelledDp).toBe(1);
     expect(v.dp?.hdr).toBeNull();
     expect(v.rsReadout).toBe("");
+  });
+
+  it("leaving the map before the mean pattern has arrived still ends at the mean pattern", async () => {
+    holdDetector = deferred<void>();
+    const s = await boot();
+    v.rsHover(P(3.5, 4.5));
+    s.answer(3);
+    v.rsLeave();
+    expect(v.dp?.hdr).toBeTruthy();                                // nothing else to show yet
+    holdDetector.resolve();
+    await settle();
+    expect([v.dp?.hdr, v.dp?.image.data[0]]).toEqual([null, 100]);
   });
 
   it("outside the image: no selection change", async () => {
@@ -525,11 +541,12 @@ describe("virtual detector", () => {
     v.setTool("ring");
     expect(s.virtuals.length).toBe(2);
     expect(s.virtuals[1].inpaint).toBe(true);
-    v.setInpaint(false);
-    expect(s.virtuals.length).toBe(2);                            // nothing shown yet that would be out of date
-    s.virtual(s.virtuals[1].rid, "final");
-    v.setInpaint(true);
-    expect(s.virtuals.at(-1)).toMatchObject({ inpaint: true, rid: s.virtuals[1].rid + 1 });
+    v.setInpaint(false);                                           // also while the first one is being computed
+    expect(s.virtuals.map((x) => x.inpaint)).toEqual([true, true, false]);
+    s.virtual(s.virtuals[2].rid, "final");
+    v.setTool("none");
+    v.setInpaint(true);                                            // the image on screen, although no tool is active
+    expect(s.virtuals.at(-1)).toMatchObject({ inpaint: true, dets: s.virtuals[1].dets });
   });
 
   it("previews are shown as they come, also late ones; the exact image fills in over the last preview", async () => {
@@ -544,7 +561,7 @@ describe("virtual detector", () => {
     s.virtual(b, "preview");
     expect(v.mapImage?.data[0]).toBe(b);
     v.keep();
-    expect(s.kept).toBe(0);                                        // a preview cannot be kept
+    expect(s.kept).toEqual([]);                                    // a preview cannot be kept
     v.vdUp(P(4.5, 4.5));
     const rid = s.virtuals[0].rid;
     s.virtual(s.previews.at(-1)!.rid, "preview");                  // too late: the exact job has started
@@ -556,6 +573,7 @@ describe("virtual detector", () => {
     v.setTool("ring");
     s.virtual(s.virtuals[1].rid, "progress", 5);
     expect(v.mapImage?.data[5 * 30]).toBe(0);                      // another detector: its rows are not mixed in
+    expect(v.mapName).toBe(`virtual: det ${s.virtuals[1].rid}`);    // ... nor is its name
   });
 
   it("without previews (chunked data) a drag computes on release only", async () => {
@@ -570,6 +588,7 @@ describe("virtual detector", () => {
 
   it("progress shows the live image; it is no layer until kept, and a kept one can be removed", async () => {
     const s = await boot();
+    s.live();
     v.setTool("ring");
     const rid = s.virtuals[0].rid;
     s.virtual(rid, "progress", 5);
@@ -581,7 +600,8 @@ describe("virtual detector", () => {
     expect(v.layerList.map((l) => l.id)).toEqual(["exx", "total"]);
     v.setLayerDisp({ cmap: "magma" });
     v.keep();
-    expect(s.kept).toBe(1);
+    v.keep();                                                      // pressed twice: one layer
+    expect(s.kept).toEqual([rid]);
     s.answerKeep("virtual_9_0", "virtual: ring");
     await settle();
     expect([v.layerId, v.live]).toEqual(["virtual_9_0", null]);
@@ -599,20 +619,72 @@ describe("virtual detector", () => {
 
   it("the detector moved on before keep was answered: the kept image is the one that was shown", async () => {
     const s = await boot();
+    s.live();
     v.setTool("ring");
     const rid = s.virtuals[0].rid;
     s.virtual(rid, "final");
     v.keep();
     v.setTool("preset:0");
+    expect(v.canKeep).toBe(false);                                 // the image on screen is not the detector's
     s.virtual(s.virtuals[1].rid, "final");
-    s.answerKeep("virtual_9_0", "virtual: ring");
+    s.answerKeep("virtual_9_0", "virtual: ring", s.virtuals[1].rid - 1);
     expect(v.mapImage?.data[0]).toBe(s.virtuals[1].rid);
     await v.selectLayer("virtual_9_0");
     expect(v.mapImage?.data[0]).toBe(rid);
   });
 
+  it("a refused keep says so and can be tried again", async () => {
+    const s = await boot();
+    s.live();
+    v.setTool("ring");
+    s.virtual(s.virtuals[0].rid, "final");
+    v.keep();
+    s.h.error({ op: "error", rid: s.virtuals[0].rid + 1, message: "ValueError: no finished virtual image to keep" });
+    expect([v.pill.message, v.canKeep, v.live?.state]).toEqual(["ValueError: no finished virtual image to keep", true, "exact"]);
+  });
+
+  it("after a reconnect the image is computed again: the new connection cannot keep the old one's", async () => {
+    const s = await boot();
+    s.live();
+    v.setTool("ring");
+    s.virtual(s.virtuals[0].rid, "final");
+    expect(v.canKeep).toBe(true);
+    s.h.status({ state: "retrying", message: "connection lost (1006)" });
+    expect(v.canKeep).toBe(false);
+    v.dropLayer("total");
+    s.live();
+    expect(s.virtuals.map((x) => x.dets)).toEqual([s.virtuals[0].dets, s.virtuals[0].dets]);
+    s.virtual(s.virtuals[1].rid, "final");
+    v.keep();
+    expect(s.kept).toEqual([s.virtuals[1].rid]);
+  });
+
+  it("the contrast of an image finished while another map is shown is that of the whole image", async () => {
+    const s = await boot();
+    v.setTool("ring");
+    const rid = s.virtuals[0].rid;
+    s.virtual(rid, "progress", 2, [0, 1]);
+    await v.selectLayer("total");
+    s.virtual(rid, "final", 0, [0, 500]);
+    await v.selectLayer(VIRTUAL_LIVE);
+    expect(v.disp[VIRTUAL_LIVE]).toMatchObject({ vmin: 0, vmax: 500 });
+  });
+
+  it("a kept image removed in another window: its entry goes, and the dataset is not left blank", async () => {
+    auto = { frames: null, fit: { ok: false, reason: "none" }, detectors: [BF] };
+    const kept = { id: "virtual_1_0", name: "old", group: "virtual", cmap: "gray", symmetric: false, unit: "" };
+    const gone = deferred<LayerImage>();
+    holdLayer.set("b/virtual_1_0", gone);
+    const opening = boot({ ds: "b" }, [A, { ...B, layers: [kept] }]);
+    gone.reject(new Error("GET: 404"));
+    const s = await opening;
+    expect([v.layerList, v.ds?.layers, v.mapImage?.width]).toEqual([[], [], 6]);
+    expect([v.tool, s.virtuals.length]).toEqual(["preset:0", 1]);
+  });
+
   it("kept virtual images stay listed after switching datasets and back", async () => {
     const s = await boot();
+    s.live();
     v.setTool("ring");
     s.virtual(s.virtuals[0].rid, "final");
     v.keep();
