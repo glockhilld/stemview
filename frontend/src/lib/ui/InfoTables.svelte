@@ -1,4 +1,4 @@
-<!-- Result.tables rendered generically (port of the M2 renderTable): kv tables (value ± sigma unit, signed,
+<!-- Result.tables rendered generically: kv tables (value ± sigma unit, signed,
      digits, warn) and grid tables (unit in the header, "k" converted to the k unit, warn cells, muted rows, notes).
      Keyed rows highlight when `hoverKey` matches and report hover through `onhoverkey`. Text only, no {@html}. -->
 <script lang="ts">

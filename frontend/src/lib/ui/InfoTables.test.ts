@@ -1,4 +1,4 @@
-// InfoTables rendering in jsdom; expected strings from the M2 renderTable / kvValue / cellText / colHead.
+// InfoTables rendering in jsdom.
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
 import type { InfoTablesProps } from "../contracts";
@@ -54,7 +54,7 @@ test("kv rows: sign, sigma, units, null, text, k conversion, warn", () => {
     ["+0.42 ± 0.05 %", "-0.10 %", "—", "ok px", "n/a", "49.46 mrad", "+12", "0.0"]);
   const v = [...kv.querySelectorAll("td:last-child")];
   expect(v[1].className).toContain("hi");
-  expect(v[2].className).toContain("muted");                       // null: muted, not warn (as M2)
+  expect(v[2].className).toContain("muted");                       // null: muted, not warn
   expect(v[2].className).not.toContain("hi");
   expect(v[0].className).not.toContain("hi");
 });

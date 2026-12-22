@@ -1,4 +1,4 @@
-<!-- stemview client (M3): three columns (real space | diffraction | info) with splitters, header with dataset and
+<!-- stemview client: three columns (real space | diffraction | info) with splitters, header with dataset and
      status, shortcuts from one table (help panel generated from it), debug performance panel. State and
      interaction: state.svelte.ts. -->
 <script lang="ts">
@@ -23,7 +23,7 @@
     fetchDatasets, fetchLayer, fetchDetector, fetchOverlay, readHash, writeHash,
     createSocket: (ds, h) => new DatasetSocket(ds, h),
   });
-  // debugging from the console (as M2's window.stemview)
+  // debugging from the console
   (window as unknown as { stemview: Viewer }).stemview = v;
 
   let helpOpen = $state(false);

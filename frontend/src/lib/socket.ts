@@ -5,7 +5,7 @@
 // * DP requests, latest wins: at most one request in flight; a newer query replaces the pending one. Every
 //   answer is shown unless it is stale, i.e. older than a frame already delivered (a cache hit answers at once,
 //   so a slower network answer to an older query must not overwrite it). While the pointer sweeps, the
-//   answers to the queries that made it onto the wire are shown in order, as in the M2 client.
+//   answers to the queries that made it onto the wire are shown in order.
 // * LRU cache (rect + poses + inpaint) answers repeats without the network (`cached: true`). A query equal to
 //   the one in flight (or being decoded) joins it instead of asking again.
 // * prefetch: low priority, only while no user query is pending or in flight; results only go into the cache.

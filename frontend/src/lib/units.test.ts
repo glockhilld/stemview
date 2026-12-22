@@ -1,4 +1,4 @@
-// Expected strings computed by hand from the M2 client (src/stemview/static/app.js: kUnit, conv, fmt, detText).
+// Expected strings computed by hand.
 import { describe, expect, test } from "vitest";
 import type { UnitsModule } from "./contracts";
 import type { Calib } from "./protocol";
@@ -32,7 +32,7 @@ describe("available and default units", () => {
     expect(defaultUnit(A, "px")).toBe("px");
     expect(defaultUnit(A, "1/nm")).toBe("1/nm");
     expect(defaultUnit(A, "bogus")).toBe("mrad");
-    expect(defaultUnit(B)).toBe("px");                          // 1/nm is not the default, as in M2
+    expect(defaultUnit(B)).toBe("px");                          // 1/nm is not the default
     expect(defaultUnit(B, "1/nm")).toBe("1/nm");
     expect(defaultUnit(B, "mrad")).toBe("px");
     expect(defaultUnit(C, "mrad")).toBe("px");
@@ -62,7 +62,7 @@ describe("conv", () => {
     expect(conv("k", 0, calib({ mrad_per_px: 25 }), "mrad")).toEqual([25, "mrad", 0]);   // never negative
     expect(conv("k", 1, C, "mrad")).toEqual([1, "px", 1]);       // uncalibrated -> px
   });
-  test("a k column value as M2 prints it", () => {
+  test("a k column value", () => {
     const [f, u, d] = conv("k", 1, A, "mrad");
     expect(`${(112.4 * f).toFixed(d)} ${u}`).toBe("49.46 mrad");
     const [g, w, e] = conv("k", 1, A, "1/nm");

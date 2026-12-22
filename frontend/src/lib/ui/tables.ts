@@ -1,5 +1,4 @@
-// Text of info-table values: a port of the M2 client's kvValue / cellText / colHead (src/stemview/static/app.js).
-// Returns plain text; InfoTables.svelte escapes it through text interpolation.
+// Text of info-table values. Returns plain text; InfoTables.svelte escapes it through text interpolation.
 
 import type { Calib, Cell, Column, KUnit, KvRow } from "../protocol";
 import { conv } from "../units";

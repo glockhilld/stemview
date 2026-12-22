@@ -10,7 +10,7 @@
   interface Props {
     display: Display;
     unit?: string;
-    /** Value formatter (default: the M2 client's compact format). */
+    /** Value formatter (default: units.ts fmt). */
     format?: (v: number) => string;
   }
 

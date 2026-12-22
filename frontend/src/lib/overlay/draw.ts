@@ -1,5 +1,4 @@
-// Canvas2D overlay drawing: a port of the M2 client's drawDPOverlay / drawPrim / drawKAxes / drawDetector /
-// drawRSOverlay / keyAt (src/stemview/static/app.js). Every function draws in image coordinates: the context is
+// Canvas2D overlay drawing. Every function draws in image coordinates: the context is
 // already transformed so that image pixel (i, j) covers [j, j+1] x [i, i+1]; v.px(n) is n CSS px in image units.
 // Primitives use detector px with integer values at pixel centres, hence the + 0.5 on the canvas. Colours are
 // theme-independent (overlays sit on dark images).
@@ -14,7 +13,7 @@ export const OVERLAY_STYLE: Record<string, string> = {
   fg: "#ffffff", primary: "#4cd18a", secondary: "#ff9f43", muted: "#9aa0ad", accent: "#ffd23f", warn: "#ff6b6b",
 };
 
-/** The other overlay colours of the M2 client. */
+/** The other overlay colours. */
 export const OVERLAY_COLORS = {
   hilite: "#ffffff",                     // hovered key
   centre: "#4fe3ff",                     // DP centre cross
@@ -36,7 +35,7 @@ export const MASK_RGBA: Record<number, [number, number, number, number]> = {
 
 const ok = (x: number | null | undefined): x is number => x != null && Number.isFinite(x);
 
-/** Keys are int or string on the wire; compare them as strings (as M2 did). */
+/** Keys are int or string on the wire; compare them as strings. */
 export function sameKey(a: Key | null | undefined, b: Key | null | undefined): boolean {
   return a != null && b != null && String(a) === String(b);
 }
@@ -153,7 +152,7 @@ export function withDetectorDefaults(det: Detector, centre: [number, number]): D
 }
 
 /** Virtual detector outline + translucent even-odd fill (rings and overlapping spots stay hollow). `o.centre`
- *  fills in missing ring / disk centres (default (0, 0), as M2 without calibration). */
+ *  fills in missing ring / disk centres (default (0, 0)). */
 export function drawDetector(c: Ctx, v: ViewInfo, det: Detector | null, o?: { centre?: [number, number] }): void {
   if (!det) return;
   const [ccy, ccx] = o?.centre ?? [0, 0];
@@ -240,7 +239,7 @@ export function keyAt(prims: Prim[], p: { x: number; y: number }, v: ViewInfo,
 }
 
 // ------------------------------------------------------------------ the whole DP overlay
-/** The M2 DP overlay in its order: mask, centre, primitives, k axes, detector. */
+/** The DP overlay in its drawing order: mask, centre, primitives, k axes, detector. */
 export function drawDPOverlay(c: Ctx, v: ViewInfo, o: {
   sig: [number, number]; centre: [number, number]; prims: Prim[];
   visible: (group: string) => boolean; vectorScale: number; hoverKey: Key | null;

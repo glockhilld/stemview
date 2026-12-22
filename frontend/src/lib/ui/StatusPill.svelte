@@ -1,10 +1,10 @@
-<!-- Connection status (M2 setStatus): connecting / live / retrying / protocol mismatch / error; server version in
+<!-- Connection status: connecting / live / retrying / protocol mismatch / error; server version in
      the tooltip. -->
 <script lang="ts" module>
   import type { SocketState } from "../contracts";
   export type PillState = SocketState | "error" | "failed";
 
-  /** [text, tone] of a state, as the M2 client printed it. */
+  /** [text, tone] of a state. */
   export function pillText(state: PillState, message?: string): [string, "" | "ok" | "bad"] {
     switch (state) {
       case "connecting": return ["connecting…", ""];

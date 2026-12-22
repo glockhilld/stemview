@@ -1,4 +1,4 @@
-<!-- Thin progress bar along the top edge of its positioned container (M2 .busy): layer download, virtual image. -->
+<!-- Thin progress bar along the top edge of its positioned container: layer download, virtual image. -->
 <script lang="ts">
   interface Props { value: number; active?: boolean; label?: string }   // value: 0-100
   let { value, active = true, label = "progress" }: Props = $props();

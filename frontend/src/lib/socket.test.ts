@@ -459,7 +459,7 @@ describe("errors", () => {
     expect(log.status.at(-1)!.state).toBe("live");
   });
 
-  it("an error without rid is reported and unblocks a DP in flight (as M2's flush)", () => {
+  it("an error without rid is reported and unblocks a DP in flight", () => {
     const { s, log, ws } = live();
     s.requestDp(q(0, 0));
     s.requestDp(q(0, 1));

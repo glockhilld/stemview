@@ -1,4 +1,4 @@
-// Colormaps and display scales (port of the M2 client's colormaps.js: 256-entry RGB lookup tables built by
+// Colormaps and display scales (256-entry RGB lookup tables built by
 // linear interpolation between a few control points; the perceptual maps are close approximations).
 import type { Scale } from "../contracts";
 
@@ -19,7 +19,7 @@ const STOPS: Record<string, readonly (readonly [number, number, number])[]> = {
 /** The server's colormap names, in its order. */
 export const CMAPS: readonly string[] = Object.freeze(Object.keys(STOPS));
 
-/** Colour of NaN pixels (the M2 client's rgb(40, 40, 48)). */
+/** Colour of NaN pixels (rgb(40, 40, 48)). */
 export const NAN_RGB: readonly [number, number, number] = [40, 40, 48];
 
 const rgbCache = new Map<string, Uint8Array>();
@@ -30,7 +30,7 @@ export function lut(name: string): Uint8Array {
   const hit = rgbCache.get(name);
   if (hit) return hit;
   const s = STOPS[name] ?? STOPS.gray;
-  // Uint8ClampedArray rounds half to even, exactly as the M2 client stored its tables
+  // Uint8ClampedArray rounds half to even
   const out = new Uint8ClampedArray(256 * 3);
   for (let i = 0; i < 256; i++) {
     const t = (i / 255) * (s.length - 1);
@@ -54,7 +54,7 @@ export function lutRGBA(name: string): Uint8Array {
   return out;
 }
 
-/** Display scale applied to values and to vmin / vmax (as the M2 client): log = log1p(max(v, 0)),
+/** Display scale applied to values and to vmin / vmax: log = log1p(max(v, 0)),
  *  sqrt = sqrt(max(v, 0)). NaN stays NaN. */
 export function scaleValue(v: number, scale: Scale): number {
   if (scale === "log") return Math.log1p(Math.max(v, 0));
@@ -69,7 +69,7 @@ export function unscaleValue(u: number, scale: Scale): number {
   return u;
 }
 
-/** Lookup-table index of value v (the M2 client's rule, which the shader reproduces): with a = scaled vmin,
+/** Lookup-table index of value v (the rule the shader reproduces): with a = scaled vmin,
  *  b = scaled vmax, index = clamp(trunc((scaled v - a) * 255 / (b - a)), 0, 255); b == a uses 255. -1 for NaN. */
 export function lutIndex(v: number, vmin: number, vmax: number, scale: Scale): number {
   if (v !== v) return -1;

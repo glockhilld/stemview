@@ -34,12 +34,12 @@ hdf5 = ["h5py>=3.8"]                # HDF5 / EMD reader (stemview.readers.hdf5)
 stemview = "stemview.cli:main"
 
 [project.entry-points."stemview.readers"]
-raw_csr = "stemview.readers.raw_csr:open_raw_csr"   # M1
-hdf5 = "stemview.readers.hdf5:open_hdf5"            # M5 (needs the hdf5 extra)
+raw_csr = "stemview.readers.raw_csr:open_raw_csr"
+hdf5 = "stemview.readers.hdf5:open_hdf5"            # needs the hdf5 extra
 frames = "stemview.readers.formats:open_frames"     # NPY, EMPAD, MIB, raw binary
 
 [project.entry-points."stemview.plugins"]
-spot_strain = "stemview.plugins.spot_strain:SpotStrain"   # M2
+spot_strain = "stemview.plugins.spot_strain:SpotStrain"
 
 [dependency-groups]
 dev = ["pytest", "h5py>=3.8"]

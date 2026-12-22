@@ -19,7 +19,7 @@ describe("parseHash / formatHash", () => {
     expect(formatHash({})).toBe("");
   });
 
-  it("reads the M2 client's hashes", () => {
+  it("reads a full hash", () => {
     expect(parseHash("#ds=scan1&layer=&k=mrad&y=5&x=7")).toEqual({ ds: "scan1", k: "mrad", y: 5, x: 7 });
     expect(parseHash("ds=scan1&layer=adf0&k=px&y=1&x=2&h=4&w=6")).toEqual({ ds: "scan1", layer: "adf0", k: "px", y: 1, x: 2, h: 4, w: 6 });
     expect(parseHash("#k=1/nm")).toEqual({ k: "1/nm" });

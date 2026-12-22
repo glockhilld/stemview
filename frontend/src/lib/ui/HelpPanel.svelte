@@ -1,7 +1,7 @@
 <!-- Help (toggle with "?"): the shortcut table grouped by `group`, generated from the registry, plus mouse hints.
      A native popover centred on the page: Esc or a click outside closes it; `open` bindable. -->
 <script lang="ts" module>
-  /** Mouse hints of the M2 help list. */
+  /** Mouse hints. */
   export const MOUSE_HELP: [string, string][] = [
     ["hover the map", "live DP"],
     ["click the map", "lock / unlock the pixel"],

@@ -1,9 +1,9 @@
-// App state and interaction (port of the M2 client, src/stemview/static/app.js): datasets, the real-space map and
+// App state and interaction: datasets, the real-space map and
 // its selection (point / ROI), the diffraction pattern and its overlays, the info panel and virtual images. The
 // panels render this state and forward pointer events to the methods here; nothing in this module touches the
 // DOM except through the view handles the panels register (`views`).
 //
-// Rules kept from M2: hover = live DP, click = lock / unlock, arrows move the lock (Shift x10), Esc unlocks; ROI
+// Rules: hover = live DP, click = lock / unlock, arrows move the lock (Shift x10), Esc unlocks; ROI
 // mode drags a rectangle (or fixed size: the ROI follows the cursor); every DP request goes through the dataset's
 // socket (latest wins, LRU cache); a dataset switch closes the socket first and drops late REST answers
 // (generation counter + AbortController).
@@ -74,7 +74,7 @@ const sameRect = (a: Rect | null, b: Rect | null) =>
 const isAbort = (e: unknown) => e instanceof DOMException && e.name === "AbortError";
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** Layer display defaults: the server's 0.5-99.5 % range, symmetric about 0 for symmetric layers (M2). */
+/** Layer display defaults: the server's 0.5-99.5 % range, symmetric about 0 for symmetric layers. */
 export function defaultDisp(meta: LayerInfo | undefined, range: [number, number]): LayerDisp {
   const cmap = meta?.cmap ?? "gray";
   let [lo, hi] = range;
@@ -84,7 +84,7 @@ export function defaultDisp(meta: LayerInfo | undefined, range: [number, number]
   return { cmap, vmin: lo, vmax: hi };
 }
 
-/** The DP display range from the histogram (M2 showDP): max % over the non-zero pixels, min % over all. */
+/** The DP display range from the histogram: max % over the non-zero pixels, min % over all. */
 export function dpRange(h: Histogram, minPct: number, maxPct: number): { vmin: number; vmax: number } {
   const hi = percentile(h, maxPct, true), lo = percentile(h, minPct, false);
   return { vmin: Math.min(lo, hi * 0.5), vmax: Math.max(hi, 1e-6) };
@@ -247,7 +247,7 @@ export class Viewer {
     return { state: s.state, message: s.message };
   });
 
-  /** Virtual detector parameters in the k unit (M2 vdText; the preset's name is on its button). */
+  /** Virtual detector parameters in the k unit (the preset's name is on its button). */
   vdText = $derived.by(() => {
     const d = this.det;
     if (!d || !this.ds) return this.tool !== "none" ? "drag on the DP" : "";
@@ -265,7 +265,7 @@ export class Viewer {
   vdBadge = $derived(this.virt?.preview || this.live?.state === "preview" && !this.virt ? "live" : this.virt ? (this.vdProgress != null && this.vdProg !== "starting…" ? `${this.vdProgress} %` : "starting…")
     : this.vdProg.startsWith("done") ? "done" : this.vdProg.split(":")[0]);
 
-  /** Info panel position lines (M2 renderInfo). */
+  /** Info panel position lines. */
   position = $derived.by((): { where: string; detail: string; merged: boolean } => {
     const dp = this.info;
     if (!dp) return { where: "hover the map", detail: "", merged: false };

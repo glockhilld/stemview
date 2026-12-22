@@ -1,4 +1,4 @@
-// k units and number formatting: a port of the M2 client's kUnit / conv / K_DIGITS / fmt (src/stemview/static/app.js).
+// k units and number formatting.
 // k is measured from the DP centre in the detector frame: kx -> right (columns), ky -> down (rows). Offered units:
 // mrad / 1/nm when the dataset is calibrated for them, px always; default mrad when available.
 
@@ -8,7 +8,7 @@ import type { Calib, Detector, KUnit } from "./protocol";
 /** Decimals of k readouts per unit. */
 export const K_DIGITS: Record<KUnit, number> = { px: 1, mrad: 2, "1/nm": 2 };
 
-/** Units offered for a dataset, in the M2 select order (mrad, 1/nm, px). */
+/** Units offered for a dataset, in the order of the select (mrad, 1/nm, px). */
 export function availableUnits(c: Calib): KUnit[] {
   const u: KUnit[] = [];
   if (c?.mrad_per_px > 0) u.push("mrad");
@@ -34,7 +34,7 @@ export function kDigits(u: KUnit): number {
   return K_DIGITS[u] ?? K_DIGITS.px;
 }
 
-/** The M2 `kUnit()`: factor, unit and readout decimals; falls back to px when `u` is not calibrated. */
+/** Factor, unit and readout decimals; falls back to px when `u` is not calibrated. */
 export function resolveK(c: Calib, u: KUnit): { f: number; u: KUnit; d: number } {
   const f = kFactor(c, u);
   return f > 0 ? { f, u, d: kDigits(u) } : { f: 1, u: "px", d: K_DIGITS.px };
@@ -60,7 +60,7 @@ export function kfmt(v: number, d: number): string {
   return (v >= 0 ? "+" : "") + v.toFixed(d);
 }
 
-/** Detector parameters in the chosen k unit, positions as k from the DP centre (M2 `detText`). Expects the ring /
+/** Detector parameters in the chosen k unit, positions as k from the DP centre. Expects the ring /
  *  disk centre and ring r0 filled in (overlay/draw.ts `withDetectorDefaults`). */
 export function detectorText(d: Detector, c: Calib, u: KUnit): string {
   const K = resolveK(c, u), [cy, cx] = c.centre, k = (v: number) => (v * K.f).toFixed(K.d);

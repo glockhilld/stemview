@@ -3,7 +3,7 @@
      a fixed width; both kept in localStorage under `storageKey`. -->
 <script lang="ts" module>
   export interface ColumnSizes { leftFrac: number; right: number }
-  export const DEFAULT_SIZES: ColumnSizes = { leftFrac: 1.15 / 2.15, right: 330 };   // M2: 1.15fr 1fr 330px
+  export const DEFAULT_SIZES: ColumnSizes = { leftFrac: 1.15 / 2.15, right: 330 };   // 1.15fr 1fr 330px
 
   export function loadSizes(key: string, fallback: ColumnSizes = DEFAULT_SIZES): ColumnSizes {
     try {

@@ -1,4 +1,4 @@
-// View state in the URL hash: #ds=..&layer=..&k=..&y=..&x=..&h=..&w=.. (the M2 client's keys). Written with
+// View state in the URL hash: #ds=..&layer=..&k=..&y=..&x=..&h=..&w=.. Written with
 // history.replaceState (no navigation, no hashchange, no history entries); unknown keys and malformed values
 // are ignored when reading.
 
