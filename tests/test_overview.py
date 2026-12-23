@@ -116,8 +116,8 @@ def test_overview_sums_small_scans_and_samples_large_ones(scan, monkeypatch):
     monkeypatch.setattr("stemview.overview.WHOLE_BYTES", 10)
     part = headless.open_dataset(root / "scan.toml").overview()
     assert part.frames == (48, 48)                                      # fewer positions than the sample size
-    img, n = ds.stack.sampled_sum(most=12)
-    assert n == 12 and np.array_equal(img, vol[1::2, 1::2].sum((0, 1)))
+    sums, n = ds.stack.sampled_sum(most=12)
+    assert n == 12 and np.array_equal(ds.stack.aligned_sum(sums), vol[1::2, 1::2].sum((0, 1)))
     assert ds.stack.sampled_sum(seconds=0)[1] == 1
 
 
@@ -141,9 +141,9 @@ def test_sampled_sum_is_corrected_and_aligned(scan, tmp_path):
                                                              str(write_raw_csr(tmp_path, "b", b))]),
                       align=dict(dp_offsets=[[0, 0], [2, -3]]),
                       correction=dict(mask=str(tmp_path / "mask.npy"), inpaint=str(tmp_path / "W.npz"))))
-    img, n = ds.stack.sampled_sum()
     want, m = ds.dp(0, 6, 0, 8)
-    assert n == m == 96 and np.allclose(img, want, rtol=1e-6)
+    for sums, n in (ds.stack.sampled_sum(), ds.stack.pose_sums()):
+        assert n == m == 96 and np.allclose(ds.stack.aligned_sum(sums), want, rtol=1e-6)
 
 
 def test_detector_route_carries_the_overview(scan, run_server):

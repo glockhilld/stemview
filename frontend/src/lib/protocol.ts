@@ -191,11 +191,11 @@ export interface VirtualHeader {
 
 /** Answer to {"op": "keep"}: the last finished virtual images are session layers now. */
 export interface KeptHeader { op: "kept"; rid: number; layers: string[]; names: string[]; display?: MapDisplay[] }
-/** Answer to {"op": "calib"}: the calibration of the dataset from now on. */
-export interface CalibHeader { op: "calib"; rid: number; calib: Calib }
+/** The calibration of the dataset from now on: the answer to {"op": "calib"}, or (rid null) another client changed it. */
+export interface CalibHeader { op: "calib"; rid: number | null; calib: Calib }
 export interface DroppedHeader { op: "dropped"; rid: number; layer: string }
 
-export interface HelloHeader { op: "hello"; protocol: number; version: string; accept?: string[] }
+export interface HelloHeader { op: "hello"; protocol: number; version: string; accept?: string[]; calib?: Calib }
 /** DP value types this client decodes besides f4 (announced in hello). */
 export const DP_ACCEPT = ["u2"];
 export interface ErrorHeader { op: "error"; rid: number | null; message: string }

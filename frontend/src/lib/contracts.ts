@@ -69,7 +69,7 @@ export interface SocketHandlers {
   dp(f: DpFrame): void;                         // only the answer to the latest requestDp (or a cache hit)
   virtual(f: VirtualFrame): void;               // only frames of the latest requestVirtual / requestPreview
   kept(h: KeptHeader): void;                    // answer to keep()
-  calib(h: CalibHeader): void;                  // answer to setCalib()
+  calib(h: CalibHeader): void;                  // answer to setCalib(), or another client's change
   error(e: ErrorHeader): void;
 }
 

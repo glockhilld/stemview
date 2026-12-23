@@ -36,8 +36,8 @@ class ComRequest:
     maps: tuple = ("x", "y")
     region: dict | None = None          # detector description; None: REGION x the bright-field disk
     pose: int = 0                       # poses differ in centre and descan, so they are never summed
-    rotation_deg: float | str | None = None     # None: calib.rotation_deg; "auto": from the data (rotation and flip)
-    flip: bool | None = None            # None: calib.flip
+    rotation_deg: float | str | None = None     # None: calib.rotation_deg; "auto": from the data, for `flip` if given
+    flip: bool | None = None            # None: with "auto" what the data say, else calib.flip
     descan: bool = True                 # subtract the best plane (beam drift over the scan); iCoM always does
     highpass: float = 0.0               # iCoM: damp structures larger than this many scan px (0: off)
 
@@ -97,6 +97,8 @@ def fit_rotation(v) -> dict:
     """The rotation (and flip) that makes the field (its mean curl and divergence aside: drift) curl-free, as the gradient of a potential is: closed form, for both
     flips. `quality`: 1 = no curl is left, 0 = no angle is better than another (noise). The sign of the potential is
     not known from this: rotation_deg + 180 is as good."""
+    if min(v.shape[1:]) < 2:
+        return dict(ok=False, reason="a line scan does not tell the rotation", candidates=[])
     out = []
     for flip in (False, True):
         cx, cy = v[0], -v[1] if flip else v[1]
@@ -110,7 +112,7 @@ def fit_rotation(v) -> dict:
         angle = math.degrees(math.atan2(-2 * cd, dd - cc)) / 2              # minimum of |cos t curl + sin t div|^2
         out.append(dict(flip=flip, rotation_deg=round(angle, 2), quality=round(quality, 3)))
     best, other = sorted(out, key=lambda f: -f["quality"])
-    if best["quality"] < max(0.2, 8 / math.sqrt(n) if n else 1):
+    if best["quality"] < max(0.05, 8 / math.sqrt(n) if n else 1):
         return dict(ok=False, reason="no angle makes the field curl-free (too noisy or too little structure)", candidates=out)
     same = other["quality"] > 0.8 * best["quality"]                         # e.g. lamellae: one direction only
     pick = out[0] if same else best
@@ -150,8 +152,11 @@ def noise(a) -> float:
 
 
 # --------------------------------------------------------------------------- the maps of a dataset
-def default_region(ds) -> tuple[dict, str]:
-    """REGION x the bright-field disk; without a disk the whole detector. Second value: how to call it."""
+def region_of(ds, r: ComRequest) -> tuple[dict, str]:
+    """The region of a request and how to call it; the default is REGION x the bright-field disk, without a disk the whole
+    detector."""
+    if r.region is not None:
+        return r.region, describe(r.region, ds)
     fit = ds.overview().fit
     if fit["ok"]:
         (cy, cx), r = fit["centre"], round(REGION * fit["radius"], 1)
@@ -159,16 +164,16 @@ def default_region(ds) -> tuple[dict, str]:
     return dict(kind="rect", y0=0, y1=ds.sig_shape[0], x0=0, x1=ds.sig_shape[1]), "whole detector"
 
 
-def com_weights(ds, region) -> tuple[np.ndarray, dict]:
-    """Weights 1, y, x (from the middle of the detector) inside the region, 0 on the bad pixels of the mean pattern;
-    how many of those there are."""
+def com_weights(ds, r: ComRequest) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Weights 1, y, x (from the middle of the detector) inside the region; the bad pixels of the mean pattern, to be left
+    out; how many of those there are in the region."""
     hot, dead = ds.overview().bad
-    w = detector_weight(region, ds)
-    n = dict(hot=int((w[hot] != 0).sum()), dead=int((w[dead] != 0).sum()))
-    w[hot | dead] = 0
+    w = detector_weight(region_of(ds, r)[0], ds)
+    seen = ds.stack.to_pose(w, r.pose) != 0
+    n = dict(hot=int(seen[hot].sum()), dead=int(seen[dead].sum()))
     sy, sx = ds.sig_shape
     return np.stack([w, w * (np.arange(sy, dtype=np.float32)[:, None] - (sy - 1) / 2),
-                     w * (np.arange(sx, dtype=np.float32) - (sx - 1) / 2)]).astype(np.float32), n
+                     w * (np.arange(sx, dtype=np.float32) - (sx - 1) / 2)]).astype(np.float32), hot | dead, n
 
 
 @dataclass
@@ -176,16 +181,16 @@ class Com:
     """The sums (1, y, x) of one region and pose, and what is derived from them. `step`: of a preview's coarse grid."""
     ds: object
     sums: np.ndarray                    # (3, ny, nx)
-    region: str                         # its name
     bad: dict                           # bad pixels left out: {"hot", "dead"}
-    pose: int = 0
     step: int = 1
 
     @cached_property
     def shifts(self):
-        """(x, y) from the middle of the detector, px; NaN for frames without intensity."""
+        """(x, y) from the middle of the detector, px; NaN for frames without intensity (below 1 % of the usual: an empty
+        frame of a detector with a background is noise around 0)."""
         s = self.sums.astype(np.float64)
-        n = np.where(s[0] > 0, s[0], np.nan)
+        some = s[0][s[0] > 0]
+        n = np.where(s[0] > (0.01 * np.median(some) if some.size else 0), s[0], np.nan)
         return np.stack([s[2] / n, s[1] / n])
 
     @cached_property
@@ -196,18 +201,27 @@ class Com:
     def fit(self) -> dict:
         return fit_rotation(self.level)
 
+    def rotation(self, flip=None) -> dict:
+        """The fit for a given `flip`; where neither that nor the data decide, rotation_deg is the one for calib.flip."""
+        f = self.fit
+        if not f["ok"]:
+            return f
+        flip = f["flip"] if flip is None else flip
+        used = bool(self.ds.calib.flip if flip is None else flip)
+        return dict(f, flip=flip, rotation_deg=next(c["rotation_deg"] for c in f["candidates"] if c["flip"] == used))
+
+    def check(self, r: ComRequest) -> None:
+        """An "auto" rotation that cannot be had is an error for a finished map (parts of one may still tell nothing)."""
+        if r.rotation_deg == "auto" and not self.fit["ok"]:
+            raise ValueError(f"rotation: {self.fit['reason']}")
+
     def maps(self, r: ComRequest) -> tuple[np.ndarray, dict]:
         """(K, ny, nx) float32 and {"names", "display" (per map: cmap, symmetric, unit, range or null), "com": what was
         done}."""
         cal, step = self.ds.calib, self.step
-        auto = r.rotation_deg == "auto"
-        rot, flip = (self.fit.get("rotation_deg"), self.fit.get("flip")) if auto else (r.rotation_deg, r.flip)
-        if rot is None and not auto:
-            rot = cal.rotation_deg
-        if flip is None:
-            flip = r.flip if r.flip is not None else cal.flip
-        if auto and self.fit["ok"]:
-            rot = next(c["rotation_deg"] for c in self.fit["candidates"] if c["flip"] == bool(flip))
+        fit, region = self.rotation(r.flip), region_of(self.ds, r)[1]
+        rot, flip = (fit.get("rotation_deg"), fit.get("flip")) if r.rotation_deg == "auto" else (r.rotation_deg, r.flip)
+        rot, flip = cal.rotation_deg if rot is None else rot, cal.flip if flip is None else flip
         sy, sx = self.ds.sig_shape
         origin = np.array([cal.centre[1] - (sx - 1) / 2, cal.centre[0] - (sy - 1) / 2])
         flat = to_scan(self.level, rot or 0, flip)
@@ -216,8 +230,8 @@ class Com:
         k, unit = (cal.mrad_per_px, "mrad") if cal.mrad_per_px else (1.0, "px")
         nm = cal.scan_step * NM.get(cal.scan_unit, 0)
         per, length = (cal.scan_step, cal.scan_unit) if cal.scan_step else (1.0, "scan px")
-        tag = "rotation not calibrated" if rot is None else f"rotation {rot:g}°" + (" flipped" if flip else "")
-        note = [self.region] + ([f"pose {self.pose}"] if self.ds.n_poses > 1 else [])
+        tag = ("rotation not calibrated" if rot is None else f"rotation {rot:g}°") + (" flipped" if flip else "")
+        note = [region] + ([f"pose {r.pose}"] if self.ds.n_poses > 1 else [])
 
         def one(name):
             """(image, unit, range, what its name says)"""
@@ -238,9 +252,5 @@ class Com:
         return np.stack([d[0] for d in done]).astype(np.float32), dict(
             names=[", ".join([MAPS[m][0], *note, *d[3]]) for m, d in zip(r.maps, done)],
             display=[dict(cmap=MAPS[m][1], symmetric=MAPS[m][2], unit=d[1], range=d[2]) for m, d in zip(r.maps, done)],
-            com=dict(maps=list(r.maps), region=self.region, pose=self.pose, rotation_deg=rot, flip=flip,
-                     descan=r.descan, highpass=r.highpass, bad=self.bad, fit=self.fit if step == 1 else None))
-
-
-def region_of(ds, r: ComRequest) -> tuple[dict, str]:
-    return default_region(ds) if r.region is None else (r.region, describe(r.region, ds))
+            com=dict(maps=list(r.maps), region=region, pose=r.pose, rotation_deg=rot, flip=flip,
+                     descan=r.descan, highpass=r.highpass, bad=self.bad, fit=self.rotation() if step == 1 else None))

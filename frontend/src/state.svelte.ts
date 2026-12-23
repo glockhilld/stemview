@@ -202,6 +202,7 @@ export class Viewer {
   private roiMove = false;
   private vdDrag: { r?: number; p?: PointerPos; moved?: boolean } | null = null;
   private livePrev: string | null = null;            // layer shown before the live image
+  private dropped: Tool | null = null;               // the preset that a CoM map switched off
   private liveOf: Detector[] | ComRequest | null = null;   // what the live image is of (the tool may be off by now)
   private previewT = new Map<number, number>();      // rid -> performance.now() of the drag event
   private hoverT = 0;                                // performance.now() of the hover that issued the request
@@ -415,7 +416,8 @@ export class Viewer {
 
   /** A dataset without maps gets one: the bright-field image, or the total intensity. */
   private firstMap(): void {
-    if (this.layerList.length || this.tool !== "none" || this.live || !this.auto?.detectors.length) return;
+    if (this.layerList.length || this.tool !== "none" || this.quantity !== "sum" || this.live || this.virt || this.cal ||
+      !this.auto?.detectors.length) return;
     this.setTool(`preset:${this.ds!.detectors.length}`);
   }
 
@@ -424,6 +426,7 @@ export class Viewer {
   private onStatus(s: SocketStatus): void {
     this.status = s;
     this.error = null;
+    if (s.state === "live" && s.server?.calib) this.onCalib(s.server.calib);      // it may have changed meanwhile
     if (s.state !== "live") {
       this.keeping = null;
       if (this.live) this.live = { ...this.live, rid: null };
@@ -790,6 +793,7 @@ export class Viewer {
   /** Picks a detector; one that is complete at once (ring default, preset) is computed right away. */
   setTool(t: Tool): void {
     this.cal = null;
+    this.dropped = null;
     this.tool = t;
     this.vdDrag = null;
     const preset = t.startsWith("preset:") ? this.presets[+t.slice(7)] : null;
@@ -810,8 +814,13 @@ export class Viewer {
   /** Sum or CoM map of the chosen detector; without one, CoM takes a little more than the bright-field disk. */
   setQuantity(q: Quantity): void {
     // a ready-made detector on the bright-field disk ends at its edge, where the signal of the CoM is
-    if (this.quantity === "sum" && this.preset && this.auto?.detectors.includes(this.preset)) { this.tool = "none"; this.det = null; }
+    if (this.quantity === "sum" && this.preset && this.auto?.detectors.includes(this.preset)) {
+      this.dropped = this.tool;
+      this.tool = "none";
+      this.det = null;
+    }
     this.quantity = q;
+    if (q === "sum" && this.tool === "none" && this.dropped) { this.setTool(this.dropped); return; }
     this.compute();
   }
 
@@ -853,12 +862,16 @@ export class Viewer {
   /** The server's calibration changed: units, the ring's centre and the CoM on screen follow. */
   private onCalib(calib: Calib): void {
     const ds = this.ds!, had = this.units.length;
+    if (JSON.stringify(calib) === JSON.stringify(ds.calib)) return;
     this.error = null;
     this.ds = { ...ds, calib };
     this.datasets = this.datasets.map((d) => (d === ds ? this.ds! : d));
     if (this.units.length > had || !(this.units as string[]).includes(this.kUnit)) this.kUnit = defaultUnit(calib, this.kPref);
     if (this.tool === "ring" && this.det?.kind === "ring") this.det = { ...this.det, cy: calib.centre[0], cx: calib.centre[1] };
-    if (this.quantity !== "sum" || this.tool === "ring") this.compute();
+    if (this.quantity === "sum" && this.tool !== "ring") return;
+    const aside = this.live != null && this.layerId !== VIRTUAL_LIVE;
+    this.compute();
+    if (aside && this.virt) this.virt = { ...this.virt, shown: true };          // another map is looked at: leave it there
   }
 
   vdDown(p: PointerPos): void {
@@ -902,7 +915,8 @@ export class Viewer {
   /** Computes the image of the detector or the CoM map (a new job cancels the running one). */
   compute(what: Detector[] | ComRequest | null = this.request()): void {
     if (!what || !this.socket) return;
-    const over = this.live?.state === "preview";
+    const kind = (w: typeof what | null) => (Array.isArray(w) ? "sum" : w?.maps[0]);
+    const over = this.live?.state === "preview" && kind(this.liveOf) === kind(what);
     this.liveOf = what;
     this.startVirtual(this.socket.requestVirtual(what, this.inpaint), false, over);
     this.vdProg = "starting…";
@@ -912,7 +926,7 @@ export class Viewer {
   /** The CoM sums of this request are in the server's memory: every other map of them is instant. */
   private known(what: ComRequest): boolean {
     const of = this.liveOf;
-    return !!this.live && this.live.state !== "partial" && !!of && !Array.isArray(of) && of.pose === what.pose &&
+    return !!this.live && this.live.state !== "partial" && (!this.virt || this.virt.preview) && !!of && !Array.isArray(of) && of.pose === what.pose &&
       JSON.stringify(of.region) === JSON.stringify(what.region);
   }
 
@@ -1018,6 +1032,7 @@ export class Viewer {
     console.error("server:", e.message);
     this.error = e.message;
     if (this.keeping && e.rid === this.keeping.rid) { this.keeping = null; return; }
+    if (this.virt?.preview && this.live && this.live.state !== "partial") { this.virt = null; return; }     // the map stays
     if (this.virt && (e.rid === this.virt.rid || e.rid == null || this.virt.preview)) this.endVirtual(`failed: ${e.message}`);
   }
 

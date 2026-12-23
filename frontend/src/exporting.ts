@@ -16,6 +16,13 @@ export interface ExportSubject {
 
 const cropText = (c: Crop | null) => (c ? `_crop_y${c.y0}-${c.y1 - 1}_x${c.x0}-${c.x1 - 1}` : "");
 
+/** What the file name says of a map: what a computed one shows, else the layer's id. */
+function mapFile(v: Viewer, lid: string): string {
+  const q = lid === VIRTUAL_LIVE ? v.live?.com?.maps[0] : null;
+  if (q) return /com$/.test(q) ? q : `com_${q}`;
+  return lid === VIRTUAL_LIVE ? "virtual" : v.layerMeta?.group === "virtual" ? v.mapName : lid;
+}
+
 /** The shown map or DP, or null when there is nothing to export. */
 export function exportSubject(v: Viewer, target: ExportTarget, crop: Crop | null): ExportSubject | null {
   const ds = v.ds;
@@ -28,7 +35,7 @@ export function exportSubject(v: Viewer, target: ExportTarget, crop: Crop | null
     const d = v.mapDisplay;
     return {
       image: img, display: d, unit: v.mapUnit,
-      name: safeName(`${ds.id}_${lid.startsWith("__") ? "virtual" : lid}${cropText(crop)}`),
+      name: safeName(`${ds.id}_${mapFile(v, lid)}${cropText(crop)}`),
       meta: { ...common, kind: "map", layer: lid, layer_name: v.mapName, unit: v.mapUnit,
               display: { ...d }, grid: ds.grid, scan_step: ds.calib.scan_step || null, scan_unit: ds.calib.scan_unit },
     };

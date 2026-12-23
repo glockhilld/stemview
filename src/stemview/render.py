@@ -50,13 +50,15 @@ def auto_zoom(shape, target=256, most=64) -> int:
 def to_rgb(a, cmap="gray", scale="linear", percentile=(0.5, 99.5), symmetric=False, zoom=None, limits=None):
     """2D array -> ((h, w, 3) uint8, what was done). `scale` is applied first (sqrt / log clip negatives to 0;
     log is log1p), then the contrast limits are the `percentile`s of the finite values (`symmetric`: about zero),
-    or `limits` (lo, hi) in the units of `a`.
+    or `limits` (lo, hi), which come with a linear scale.
     `zoom`: integer nearest-neighbour upscaling, None = auto_zoom."""
     a = np.asarray(a, np.float64)
     if a.ndim != 2:
         raise ValueError(f"an image must be 2D, got shape {a.shape}")
     if scale not in SCALES:
         raise ValueError(f"unknown scale {scale!r} (available: {', '.join(SCALES)})")
+    if limits is not None:
+        scale = "linear"                                                # fixed limits: an angle has no other scale
     if scale != "linear":
         a = np.sqrt(np.clip(a, 0, None)) if scale == "sqrt" else np.log1p(np.clip(a, 0, None))
     ok = np.isfinite(a)

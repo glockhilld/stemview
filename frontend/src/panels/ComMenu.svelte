@@ -14,6 +14,7 @@
   const info = $derived(v.live?.com);
   const fit = $derived(v.rotationFit);
   const longest = $derived(v.ds ? Math.max(...v.ds.shape) : 1);
+  const off = $derived(v.status.state !== "live");               // the server keeps the calibration
   let turning = $state<number | null>(null);                  // the slider's value while it moves
   // the slider runs over octaves: 0 = off, then from the scan's length down to 2 px
   const octaves = $derived(Math.max(1, Math.round(4 * Math.log2(longest / 2))));
@@ -24,20 +25,20 @@
 <Popover ariaLabel="CoM options" title="centre of mass: rotation, drift, high-pass" heading="centre of mass" class="ghost icon"
          chevron={false}>
   {#snippet trigger()}<Icon name="sliders" />{/snippet}
-  <Slider label="rotation" value={turning ?? rot ?? 0} min={-180} max={180} step={0.5} text={turning == null && rot == null ? "unknown" : `${turning ?? rot}°`}
+  <Slider label="rotation" value={turning ?? rot ?? 0} min={-180} max={180} step={0.5} disabled={off} text={turning == null && rot == null ? "unknown" : `${turning ?? rot}°`}
           title="turns detector axes into scan axes, clockwise; saved in the session's calibration"
           oninput={(d) => { turning = d; v.setRotation({ rotation_deg: d }, false); }}
           onchange={(d) => { turning = null; v.setRotation({ rotation_deg: d }); }} />
   <div class="row">
-    <NumberField ariaLabel="rotation in degrees" suffix="°" value={rot} min={-180} max={180} onchange={(d) => v.setRotation({ rotation_deg: d })} />
-    <Toggle label="flip" checked={v.calib?.flip === true} onchange={(on) => v.setRotation({ flip: on })}
+    <NumberField ariaLabel="rotation in degrees" suffix="°" value={rot} min={-180} max={180} disabled={off} onchange={(d) => v.setRotation({ rotation_deg: d })} />
+    <Toggle label="flip" checked={v.calib?.flip === true} disabled={off} onchange={(on) => v.setRotation({ flip: on })}
             title="the detector image is mirrored (y axis), applied before the rotation" />
-    <button type="button" class="ghost" title="+180°: the other sign of the potential (the fit cannot tell them apart)"
+    <button type="button" class="ghost" disabled={off} title="+180°: the other sign of the potential (the fit cannot tell them apart)"
             onclick={() => v.setRotation({ rotation_deg: v.turned(rot ?? 0) })}>+180°</button>
   </div>
   {#if fit?.ok}
     <div class="row"><span class="muted">curl-free at {fit.rotation_deg}°{fit.flip == null ? ", flip not determined" : fit.flip ? ", flipped" : ", not flipped"}</span>
-      <button type="button" title="use this rotation; +180° is as good" onclick={() => v.useFit()}>use</button></div>
+      <button type="button" disabled={off} title="use this rotation; +180° is as good" onclick={() => v.useFit()}>use</button></div>
   {:else if fit}<div class="muted">no rotation found: {fit.reason}</div>{/if}
   <Toggle label="subtract drift" checked={v.com.descan} onchange={(on) => v.setCom({ descan: on })}
           title="subtract the best plane: offset and movement of the beam over the scan (iCoM always does)" />

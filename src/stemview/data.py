@@ -20,7 +20,7 @@ import numpy as np
 import scipy.sparse as sp
 from pydantic import ValidationError
 
-from .com import Com, com_weights, region_of
+from .com import Com, com_weights
 from .config import CalibCfg, ConfigError, DatasetConfig, as_config, format_errors, load_array
 from .core import Calibration, Correction, Stack
 from .core.cache import data_fingerprint
@@ -70,6 +70,7 @@ class Dataset:
             np.asarray(load_array(c.centre, where("calib.centre")), float).ravel()
         if len(centre) != 2:
             raise ConfigError(f"{where('calib.centre')}: expected (cy, cx), got {len(centre)} values")
+        self.given_centre = None if c.centre is None else tuple(centre)     # calibrate() may move calib.centre
         self.calib, self.calib_source = self._calibration(c, tuple(centre), getattr(readers[0], "metadata", {}))
         self.pacbed = self._pacbed(cfg)                                 # inpainted, frame-0 PACBED (or None)
         self.plugins: list = self._plugins(cfg)                         # Plugin instances, config order
@@ -126,7 +127,14 @@ class Dataset:
             raise ConfigError("calib: values must be finite")
         if "centre" in v and v["centre"] is None:
             v["centre"] = ((self.sig_shape[0] - 1) / 2, (self.sig_shape[1] - 1) / 2)
-        self.calib = replace(self.calib, **v)
+        calib = replace(self.calib, **v)
+        try:
+            fine = math.isfinite(calib.mrad_per_px) and math.isfinite(calib.inv_nm_per_px)
+        except ArithmeticError:
+            fine = False
+        if not fine:
+            raise ConfigError(f"calib: k_per_px {calib.k_per_px} {calib.k_unit} at {calib.ht_kv} kV is out of range")
+        self.calib = calib
         self.calib_source = self.calib_source | {k: None if values[k] is None else "session" for k in values
                                                  if k in self.calib_source}
 
@@ -287,22 +295,22 @@ class Dataset:
         offset (poses with an offset use the weight moved into their frame, see Stack.pose_weights)."""
         return self.correction.effective_weights(weight, inpaint)[0]
 
-    def virtual(self, weight, inpaint=True, block=16, cancel=None, progress=None, poses=None):
+    def virtual(self, weight, inpaint=True, block=16, cancel=None, progress=None, poses=None, drop=None):
         """Virtual image of frame-0 detector weights: (sy, sx) or (n_sig,) -> (ny, nx) float32; (K, sy, sx) or
         (K, n_sig) -> (K, ny, nx). Calls progress(img, done_rows) per block; cancel() -> True returns None."""
         w = np.asarray(weight)
         single = w.ndim == 1 or w.shape == self.sig_shape
         prog = progress if progress is None or not single else (lambda img, done: progress(img[0], done))
-        img = self.stack.virtual(w.reshape(-1, self.n_sig), inpaint, block, cancel, prog, poses)
+        img = self.stack.virtual(w.reshape(-1, self.n_sig), inpaint, block, cancel, prog, poses, drop)
         return img[0] if img is not None and single else img
 
-    def virtual_cached(self, weights, inpaint=True, cache=None, cancel=None, progress=None, poses=None):
+    def virtual_cached(self, weights, inpaint=True, cache=None, cancel=None, progress=None, poses=None, drop=None):
         """virtual() of (K, sy, sx) weights through a VirtualCache (None: no cache): ((K, ny, nx) float32 or None if
         cancelled, True if it came from the cache). A cache problem is logged and never fails the request."""
         K, key = len(weights), None
         if cache is not None:
             try:
-                key = self.virtual_key(weights, inpaint, poses)
+                key = self.virtual_key(weights, inpaint, poses, drop)
                 img = cache.get(key)
                 if img is not None and K == 1 and img.shape == self.shape:
                     img = img[None]                                     # single images are stored (ny, nx)
@@ -312,7 +320,7 @@ class Dataset:
                     log.warning("%s: ignoring a cached image of shape %s", self.id, img.shape)
             except Exception:                                           # noqa: BLE001
                 log.warning("%s: virtual cache lookup failed", self.id, exc_info=True)
-        img = self.virtual(weights, inpaint, cancel=cancel, progress=progress, poses=poses)
+        img = self.virtual(weights, inpaint, cancel=cancel, progress=progress, poses=poses, drop=drop)
         if img is not None and key is not None:
             try:
                 cache.put(key, img[0] if K == 1 else img)
@@ -328,21 +336,20 @@ class Dataset:
         if key in self._com:
             self._com.move_to_end(key)
             return self._com[key], True
-        region, name = region_of(self, request)
-        w, bad = com_weights(self, region)
+        w, drop, bad = com_weights(self, request)
         poses = [request.pose]
         if step is not None:
-            return Com(self, self.stack.preview(w.reshape(3, -1), inpaint, step, poses), name, bad, *poses, step), False
-        prog = None if progress is None else (lambda s, done: progress(Com(self, s, name, bad, *poses), done))
-        sums, cached = self.virtual_cached(w, inpaint, cache, cancel, prog, poses)
+            return Com(self, self.stack.preview(w.reshape(3, -1), inpaint, step, poses, drop), bad, step), False
+        prog = None if progress is None else (lambda s, done: progress(Com(self, s, bad), done))
+        sums, cached = self.virtual_cached(w, inpaint, cache, cancel, prog, poses, drop)
         if sums is None:
             return None, False
-        self._com[key] = out = Com(self, sums, name, bad, *poses)
+        self._com[key] = out = Com(self, sums, bad)
         while len(self._com) > 3:
             self._com.popitem(last=False)
         return out, cached
 
-    def virtual_key(self, weight, inpaint=True, poses=None) -> str:
+    def virtual_key(self, weight, inpaint=True, poses=None, drop=None) -> str:
         """Disk-cache key of a virtual image: data fingerprint, alignment and the exact per-pose kernel weights
         (which include mask, inpainting operator and the inpaint flag)."""
         st = self.stack
@@ -351,7 +358,7 @@ class Dataset:
                                            nav=[list(r.nav_shape) for r in st.readers],
                                            shifts=st.scan_shifts.tolist(), offsets=st.dp_offsets.tolist(),
                                            inpaint=bool(inpaint)), sort_keys=True, default=str).encode())
-        for w in st.pose_weights(np.asarray(weight).reshape(-1, self.n_sig), inpaint):
+        for w in st.pose_weights(np.asarray(weight).reshape(-1, self.n_sig), inpaint, drop):
             h.update(w.tobytes())
         return h.hexdigest()
 
