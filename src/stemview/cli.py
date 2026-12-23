@@ -16,7 +16,9 @@ Headless (no server, no browser; for scripts and AI agents): one JSON object on 
     stemview dp      CONFIG --y Y --x X [--h H] [--w W] [--pose K ...] [--no-inpaint] [-o OUT.npy|OUT.png]
     stemview layer   CONFIG LAYER [-o OUT.npy|OUT.png]
     stemview virtual CONFIG --det JSON|PRESET [--det ...] [--no-inpaint] [--no-cache] [-o OUT.npy|OUT.png]
-    stemview calibrate CONFIG [-o OUT.npy|OUT.png]         mean pattern, bright-field disk, detectors made from it
+    stemview com     CONFIG [--map x|y|magnitude|direction|icom|dcom ...] [--rotation DEG|auto] [-o OUT.npy|OUT.png]
+    stemview calibrate CONFIG [--semi-angle MRAD] [--rotation DEG|auto] ... [--write] [-o OUT.npy|OUT.png]
+                                                           mean pattern, bright-field disk, detectors made from it
         common: [--dataset ID] [--source KEY=VALUE ...] [--cmap NAME] [--scale linear|sqrt|log] [--percentile LO HI] [--zoom N]
 
 Exit codes: 0 ok, 1 error (`stemview: error: ...` on stderr; commands that print JSON also print
@@ -243,9 +245,9 @@ def _open(a):
     return headless.open_dataset(a.config, a.dataset, source_options(a.source))
 
 
-def _finish(a, img, info, **defaults) -> int:
+def _finish(a, img, info, each=None, **defaults) -> int:
     """Save `img` to --output (if given) and print `info`; rendering options the user left out come from
-    `defaults`."""
+    `defaults`, or from `each`, one dict per image."""
     from . import headless
 
     info = dict(ok=True, **info)
@@ -253,7 +255,7 @@ def _finish(a, img, info, **defaults) -> int:
         render = dict(defaults, percentile=tuple(a.percentile), zoom=a.zoom)
         render.update({k: v for k, v in (("cmap", a.cmap), ("scale", a.scale)) if v is not None})
         meta = {k: v for k, v in info.items() if k not in ("ok", "result", "stats")}
-        info["files"], how = headless.save(a.output, img, meta, **render)
+        info["files"], how = headless.save(a.output, img, meta, each, **render)
         if how is not None:
             info["render"] = how
     _emit(info)
@@ -278,22 +280,43 @@ def cmd_virtual(a) -> int:
     from . import headless
     from .core import VirtualCache
 
-    dets = []
-    for d in a.det:
-        try:
-            dets.append(json.loads(d) if d.lstrip().startswith("{") else d)
-        except json.JSONDecodeError as e:
-            raise ConfigError(f"--det {d!r}: invalid JSON: {e}") from None
+    dets = [_detector(d, "--det") for d in a.det]
     ds = _open(a)
     cache = None if a.no_cache else VirtualCache(a.cache_dir)
     img, info = headless.virtual(ds, dets, not a.no_inpaint, cache)
     return _finish(a, img, info)
 
 
+def _detector(text, option):
+    """A detector given as JSON, or the name of a preset."""
+    try:
+        return json.loads(text) if text.lstrip().startswith("{") else text
+    except json.JSONDecodeError as e:
+        raise ConfigError(f"{option} {text!r}: invalid JSON: {e}") from None
+
+
+def _rotation(text):
+    return text if text == "auto" else float(text)
+
+
+def cmd_com(a) -> int:
+    from . import headless
+    from .core import VirtualCache
+
+    region = None if a.region is None else _detector(a.region, "--region")
+    img, info = headless.com(_open(a), a.map or ("x", "y"), region, not a.no_inpaint,
+                             None if a.no_cache else VirtualCache(a.cache_dir), pose=a.pose, rotation_deg=a.rotation,
+                             flip=a.flip, descan=not a.no_descan, highpass=a.highpass)
+    return _finish(a, img, info, [dict(cmap=d["cmap"], symmetric=d["symmetric"], limits=d["range"])
+                                  for d in info["display"]])
+
+
 def cmd_calibrate(a) -> int:
     from . import headless
+    from .core import VirtualCache
 
-    img, info = headless.calibrate(_open(a))
+    img, info = headless.calibrate(_open(a), a.semi_angle, a.write, VirtualCache(), centre=a.centre, ht_kv=a.ht,
+                                   scan_step=a.scan_step, rotation_deg=a.rotation, flip=a.flip)
     return _finish(a, img, info, scale="log")
 
 
@@ -313,11 +336,25 @@ def _query_parser(sub, name, func, text, description):
     return p
 
 
+def _virtual_args(p):
+    p.add_argument("--no-inpaint", action="store_true", help="masked pixels count as zero instead of inpainted")
+    p.add_argument("--no-cache", action="store_true", help="do not use the virtual-image disk cache")
+    p.add_argument("--cache-dir", metavar="DIR", help="cache directory (default: as `serve`)")
+
+
+def _rotation_args(p, what):
+    p.add_argument("--rotation", type=_rotation, metavar="DEG|auto",
+                   help=f"{what}: from detector to scan axes, from x towards y (clockwise on the screen); auto: the "
+                        "angle that makes the CoM field curl-free (180 deg more is as good)")
+    p.add_argument("--flip", action=argparse.BooleanOptionalAction, default=None,
+                   help="the detector's y axis is mirrored, applied before the rotation")
+
+
 def _output_args(p, what):
     p.add_argument("-o", "--output", metavar="OUT",
                    help=f"write {what}: OUT.npy = float32 values (numpy.load), OUT.png = a picture to look at")
     g = p.add_argument_group("PNG rendering")
-    g.add_argument("--cmap", help="gray, viridis, inferno, magma, RdBu_r or PiYG (default: the layer's, else gray)")
+    g.add_argument("--cmap", help="gray, viridis, inferno, magma, RdBu_r, PiYG or hue (default: the map's, else gray)")
     g.add_argument("--scale", choices=("linear", "sqrt", "log"), help="default: sqrt for dp, linear otherwise")
     g.add_argument("--percentile", nargs=2, type=float, default=(0.5, 99.5), metavar=("LO", "HI"),
                    help="contrast limits as percentiles of the finite values (default: 0.5 99.5)")
@@ -327,7 +364,7 @@ def _output_args(p, what):
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="stemview", description="Live 4D-STEM data viewer (tornado + browser client)",
-                                 epilog="Scripts and AI agents: info, schema, dp, layer, virtual, calibrate and init need no server and "
+                                 epilog="Scripts and AI agents: info, schema, dp, layer, virtual, com, calibrate and init need no server and "
                                         "print one JSON object on stdout (errors: exit 1 and {\"ok\": false, "
                                         "\"error\": ...}); start with `stemview info CONFIG`. Guide: AGENTS.md")
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -427,15 +464,38 @@ def build_parser() -> argparse.ArgumentParser:
                     help='detector in detector px, e.g. \'{"kind": "ring", "r0": 40, "r1": 90}\' (kinds: ring, disk, '
                          'rect, spots; see `stemview schema`), or the name of a preset: a plugin\'s, or BF, ABF, ADF, HAADF, '
                          'total (see `calibrate`); repeat for several')
-    vp.add_argument("--no-inpaint", action="store_true", help="masked pixels count as zero instead of inpainted")
-    vp.add_argument("--no-cache", action="store_true", help="do not use the virtual-image disk cache")
-    vp.add_argument("--cache-dir", metavar="DIR", help="cache directory (default: as `serve`)")
+    _virtual_args(vp)
     _output_args(vp, "the image(s); several detectors: one .npy stack (K, ny, nx), or OUT_0.png, OUT_1.png, ...")
+
+    mp = _query_parser(sub, "com", cmd_com, "centre of mass: vector maps, iCoM, dCoM (JSON, .npy, .png)",
+                       "Maps made from the centre of mass of the pattern in every frame, one pass over the data. "
+                       "Hot and dead pixels are left out, the beam drift over the scan (a plane) is subtracted. Prints "
+                       "JSON: units, statistics, what was done and the detector rotation that fits the data.")
+    mp.add_argument("--map", action="append", choices=("x", "y", "magnitude", "direction", "icom", "dcom"),
+                    help="repeat for several (default: x and y)")
+    mp.add_argument("--region", metavar="JSON|PRESET", help="detector pixels to use, as `virtual --det` (default: a disk "
+                                                            "of 1.3 x the bright-field radius)")
+    _rotation_args(mp, "instead of calib.rotation_deg")
+    mp.add_argument("--no-descan", action="store_true", help="x, y, magnitude, direction, dcom: keep the offset and drift "
+                                                             "of the beam (px from calib.centre)")
+    mp.add_argument("--highpass", type=float, default=0, metavar="PX", help="icom: damp structures larger than this many "
+                                                                            "scan px")
+    mp.add_argument("--pose", type=int, default=0, metavar="K", help="which pose (default: 0; they are never summed)")
+    _virtual_args(mp)
+    _output_args(mp, "the map(s); several: one .npy stack (K, ny, nx), or OUT_0.png, OUT_1.png, ...")
 
     cp = _query_parser(sub, "calibrate", cmd_calibrate, "mean pattern and bright-field disk (JSON, .npy, .png)",
                        "Sum the scan (or evenly spaced frames of a large one) and fit the bright-field disk: centre and "
                        "radius in px, or the reason why there is none, and the detectors BF, ABF, ADF, HAADF made from "
-                       "it. Only reports: the config is not changed.")
+                       "it. \"set\" lists the calibration values that follow from it and from the options; only --write "
+                       "changes the config.")
+    cp.add_argument("--semi-angle", type=float, metavar="MRAD", help="convergence semi-angle: gives mrad per px")
+    cp.add_argument("--centre", type=float, nargs=2, metavar=("CY", "CX"), help="pattern centre, px (default: the "
+                                                                                "configured one, else the fitted)")
+    cp.add_argument("--ht", type=float, metavar="KV", help="accelerating voltage")
+    cp.add_argument("--scan-step", type=float, metavar="LENGTH", help="scan step in calib.scan_unit (nm)")
+    _rotation_args(cp, "calib.rotation_deg")
+    cp.add_argument("--write", action="store_true", help="put the values into the [calib] table of the config")
     _output_args(cp, "the mean pattern")
     return ap
 

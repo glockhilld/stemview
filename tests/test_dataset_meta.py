@@ -17,8 +17,9 @@ ALL_GROUPS = [dict(id="fitted disks", visible=True), dict(id="bg annulus", visib
 def calib(centre, k_per_px=0.0, k_unit="mrad", mrad_per_px=None, inv_nm_per_px=0.0):
     return dict(centre=list(centre), k_per_px=k_per_px, k_unit=k_unit, ht_kv=None,
                 mrad_per_px=k_per_px if mrad_per_px is None else mrad_per_px, inv_nm_per_px=inv_nm_per_px,
-                scan_step=0.0, scan_unit="nm",
-                source=dict(k_per_px="config" if k_per_px else None, ht_kv=None, scan_step=None))
+                scan_step=0.0, scan_unit="nm", rotation_deg=None, flip=None,
+                source=dict(centre="config", rotation_deg=None, flip=None, k_per_px="config" if k_per_px else None,
+                            ht_kv=None, scan_step=None))
 
 
 def test_meta_single(synth, make_ds):

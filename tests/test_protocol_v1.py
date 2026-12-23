@@ -377,11 +377,11 @@ def test_virtual_multi_equals_single(make_ds):
     ref = ds.virtual(np.stack([detector_weight(d, ds) for d in DETS]))
     assert ref.shape == (K, ny, nx)
     for ph, pp in progress:
-        assert set(ph) == {"op", "rid", "k", "done", "total", "final", "shape", "ranges", "names"}
+        assert set(ph) == {"op", "rid", "k", "done", "total", "final", "shape", "ranges", "names", "display"}
         assert ph["k"] == K and ph["final"] is False and ph["shape"] == [ny, nx] and len(ph["ranges"]) == K
         assert len(pp) == 4 * K * ny * nx
         assert np.array_equal(images(ph, pp)[:, :ph["done"]], ref[:, :ph["done"]])
-    assert set(fh) == {"op", "rid", "k", "done", "total", "final", "shape", "ranges", "layers", "names", "seconds"}
+    assert set(fh) == {"op", "rid", "k", "done", "total", "final", "shape", "ranges", "layers", "names", "display", "seconds"}
     assert fh["final"] is True and fh["k"] == K and fh["done"] == fh["total"] == ny and fh["rid"] == 1
     got = images(fh, fp)
     assert np.array_equal(got, ref)
@@ -397,7 +397,7 @@ def test_virtual_multi_equals_single(make_ds):
         assert np.array_equal(np.frombuffer(r.body, "<f4").reshape(ny, nx), img)
     listed = {m["id"]: m for m in listing[0]["layers"]}
     for lid, name in zip(fh["layers"], fh["names"]):
-        assert listed[lid] == dict(id=lid, name=name, group="virtual", cmap="gray", symmetric=False, unit="")
+        assert listed[lid] == dict(id=lid, name=name, group="virtual", cmap="gray", symmetric=False, unit="counts")
 
 
 @pytest.mark.parametrize("req,text", [
@@ -616,7 +616,7 @@ def test_closing_the_page_stops_its_job(make_ds, monkeypatch):
     """Every visit to a dataset without maps starts an image; a closed tab must not block the next one."""
     ds, seen = make_ds("single"), []
 
-    def virtual(w, inpaint=True, block=16, cancel=None, progress=None):
+    def virtual(w, inpaint=True, block=16, cancel=None, progress=None, poses=None):
         t0 = time.perf_counter()
         while not cancel() and time.perf_counter() - t0 < 5:
             time.sleep(0.01)

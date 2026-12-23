@@ -11,12 +11,17 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import threading
+from collections import OrderedDict
+from dataclasses import replace
 
 import numpy as np
 import scipy.sparse as sp
+from pydantic import ValidationError
 
-from .config import ConfigError, DatasetConfig, as_config, load_array
+from .com import Com, com_weights, region_of
+from .config import CalibCfg, ConfigError, DatasetConfig, as_config, format_errors, load_array
 from .core import Calibration, Correction, Stack
 from .core.cache import data_fingerprint
 from .layers import Layer
@@ -85,14 +90,16 @@ class Dataset:
                 log.warning("%s: shape %s, the grid is %s", where(f"layer[{i}].array"), arr.shape, self.shape)
             self.layers[lc.id] = Layer(lc.name, lc.group, (lambda a=arr: a), lc.cmap, lc.symmetric, lc.unit)
         self._overview, self._overview_lock = None, threading.Lock()
+        self._com: OrderedDict = OrderedDict()                          # (region, pose, inpaint) -> Com, the last few
         self.fingerprint = data_fingerprint(cfg.source.reader, cfg.source.poses, cfg.source.options, readers)
 
     @staticmethod
     def _calibration(c, centre, metadata) -> tuple[Calibration, dict]:
         """The config's calibration; what it leaves out comes from the data file. Second value: where each part is
         from ("config", "file" or None = unknown)."""
-        v = {k: getattr(c, k) for k in ("k_per_px", "k_unit", "ht_kv", "scan_step", "scan_unit")}
-        file, src = metadata.get("calib") or {}, {}
+        v = {k: getattr(c, k) for k in ("k_per_px", "k_unit", "ht_kv", "scan_step", "scan_unit", "rotation_deg", "flip")}
+        file = metadata.get("calib") or {}
+        src = {k: None if getattr(c, k) is None else "config" for k in ("centre", "rotation_deg", "flip")}
         for key, unit in (("k_per_px", "k_unit"), ("ht_kv", None), ("scan_step", "scan_unit")):
             src[key] = "config" if key in c.model_fields_set else "file" if key in file else None
             if src[key] == "file":
@@ -100,6 +107,28 @@ class Dataset:
                 if unit:
                     v[unit] = file[unit]
         return Calibration(centre, **v), src
+
+    def calibrate(self, **values) -> None:
+        """Changes calibration values (keys of [calib]) for as long as this object lives; None = unknown again. Plugins
+        keep the calibration they were loaded with."""
+        c = values.get("centre")
+        if c is not None and not (isinstance(c, (list, tuple)) and len(c) == 2):
+            raise ConfigError(f"calib.centre: expected [cy, cx], got {c!r}")           # no array references here
+        try:
+            new = CalibCfg.model_validate({k: v for k, v in values.items() if v is not None})
+        except ValidationError as e:
+            raise ConfigError(format_errors(e, "calib")) from None
+        if unknown := values.keys() - CalibCfg.model_fields.keys():
+            raise ConfigError(f"calib: unknown key {', '.join(sorted(unknown))}")
+        v = {k: getattr(new, k) for k in values}
+        if not all(math.isfinite(x) for a in v.values() for x in (a if isinstance(a, tuple) else (a,))
+                   if isinstance(x, float)):
+            raise ConfigError("calib: values must be finite")
+        if "centre" in v and v["centre"] is None:
+            v["centre"] = ((self.sig_shape[0] - 1) / 2, (self.sig_shape[1] - 1) / 2)
+        self.calib = replace(self.calib, **v)
+        self.calib_source = self.calib_source | {k: None if values[k] is None else "session" for k in values
+                                                 if k in self.calib_source}
 
     def _plugins(self, cfg) -> list:
         out = []
@@ -190,7 +219,8 @@ class Dataset:
                     sig=list(self.sig_shape), n_poses=self.n_poses, inpaint=self.correction.has_inpaint,
                     calib=dict(centre=list(c.centre), k_per_px=c.k_per_px, k_unit=c.k_unit, ht_kv=c.ht_kv,
                                mrad_per_px=c.mrad_per_px, inv_nm_per_px=c.inv_nm_per_px, scan_step=c.scan_step,
-                               scan_unit=c.scan_unit, source=self.calib_source),
+                               scan_unit=c.scan_unit, rotation_deg=c.rotation_deg, flip=c.flip,
+                               source=self.calib_source),
                     layers=[layer.info(k) for k, layer in self.layers.items()],
                     overlay_groups=self.overlay_groups(),
                     detectors=[d for p in self.plugins for d in self._call(p, "detectors", p.detectors, lambda e: [])],
@@ -257,22 +287,22 @@ class Dataset:
         offset (poses with an offset use the weight moved into their frame, see Stack.pose_weights)."""
         return self.correction.effective_weights(weight, inpaint)[0]
 
-    def virtual(self, weight, inpaint=True, block=16, cancel=None, progress=None):
+    def virtual(self, weight, inpaint=True, block=16, cancel=None, progress=None, poses=None):
         """Virtual image of frame-0 detector weights: (sy, sx) or (n_sig,) -> (ny, nx) float32; (K, sy, sx) or
         (K, n_sig) -> (K, ny, nx). Calls progress(img, done_rows) per block; cancel() -> True returns None."""
         w = np.asarray(weight)
         single = w.ndim == 1 or w.shape == self.sig_shape
         prog = progress if progress is None or not single else (lambda img, done: progress(img[0], done))
-        img = self.stack.virtual(w.reshape(-1, self.n_sig), inpaint, block, cancel, prog)
+        img = self.stack.virtual(w.reshape(-1, self.n_sig), inpaint, block, cancel, prog, poses)
         return img[0] if img is not None and single else img
 
-    def virtual_cached(self, weights, inpaint=True, cache=None, cancel=None, progress=None):
+    def virtual_cached(self, weights, inpaint=True, cache=None, cancel=None, progress=None, poses=None):
         """virtual() of (K, sy, sx) weights through a VirtualCache (None: no cache): ((K, ny, nx) float32 or None if
         cancelled, True if it came from the cache). A cache problem is logged and never fails the request."""
         K, key = len(weights), None
         if cache is not None:
             try:
-                key = self.virtual_key(weights, inpaint)
+                key = self.virtual_key(weights, inpaint, poses)
                 img = cache.get(key)
                 if img is not None and K == 1 and img.shape == self.shape:
                     img = img[None]                                     # single images are stored (ny, nx)
@@ -282,7 +312,7 @@ class Dataset:
                     log.warning("%s: ignoring a cached image of shape %s", self.id, img.shape)
             except Exception:                                           # noqa: BLE001
                 log.warning("%s: virtual cache lookup failed", self.id, exc_info=True)
-        img = self.virtual(weights, inpaint, cancel=cancel, progress=progress)
+        img = self.virtual(weights, inpaint, cancel=cancel, progress=progress, poses=poses)
         if img is not None and key is not None:
             try:
                 cache.put(key, img[0] if K == 1 else img)
@@ -290,11 +320,34 @@ class Dataset:
                 log.warning("%s: virtual cache store failed", self.id, exc_info=True)
         return img, False
 
-    def virtual_key(self, weight, inpaint=True) -> str:
+    def com(self, request, inpaint=True, cache=None, cancel=None, progress=None, step=None) -> tuple[Com | None, bool]:
+        """The centre-of-mass sums of a ComRequest's region and pose, and whether they were known already (memory, disk
+        cache); (None, False) if cancelled. Calls progress(Com of the rows done so far, done_rows). `step`: if the sums
+        are not in memory, only every step-th row and column (a preview)."""
+        key = (json.dumps(request.region, sort_keys=True), request.pose, bool(inpaint))
+        if key in self._com:
+            self._com.move_to_end(key)
+            return self._com[key], True
+        region, name = region_of(self, request)
+        w, bad = com_weights(self, region)
+        poses = [request.pose]
+        if step is not None:
+            return Com(self, self.stack.preview(w.reshape(3, -1), inpaint, step, poses), name, bad, *poses, step), False
+        prog = None if progress is None else (lambda s, done: progress(Com(self, s, name, bad, *poses), done))
+        sums, cached = self.virtual_cached(w, inpaint, cache, cancel, prog, poses)
+        if sums is None:
+            return None, False
+        self._com[key] = out = Com(self, sums, name, bad, *poses)
+        while len(self._com) > 3:
+            self._com.popitem(last=False)
+        return out, cached
+
+    def virtual_key(self, weight, inpaint=True, poses=None) -> str:
         """Disk-cache key of a virtual image: data fingerprint, alignment and the exact per-pose kernel weights
         (which include mask, inpainting operator and the inpaint flag)."""
         st = self.stack
-        h = hashlib.sha256(json.dumps(dict(v=CACHE_VERSION, id=self.id, data=self.fingerprint, grid=st.grid,
+        some = {} if poses is None else dict(poses=list(poses))
+        h = hashlib.sha256(json.dumps(dict(some, v=CACHE_VERSION, id=self.id, data=self.fingerprint, grid=st.grid,
                                            nav=[list(r.nav_shape) for r in st.readers],
                                            shifts=st.scan_shifts.tolist(), offsets=st.dp_offsets.tolist(),
                                            inpaint=bool(inpaint)), sort_keys=True, default=str).encode())

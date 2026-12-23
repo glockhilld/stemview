@@ -22,6 +22,8 @@ k_unit = "mrad"                             # "mrad" (default) or "1/nm"
 ht_kv = 20                                  # optional accelerating voltage: converts between mrad and 1/nm
 scan_step = 1.5                           # optional real-space step ...
 scan_unit = "nm"                            # ... and its unit
+rotation_deg = 12.5                         # optional, for centre-of-mass maps: detector -> scan axes, from x towards y
+flip = false                                # ... after mirroring the detector's y axis, if true
 
 [correction]                                # all optional
 mask = "data/scan1/prep.npz:mask"           # bool (sy, sx): pixels to inpaint

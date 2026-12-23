@@ -7,7 +7,7 @@
     save("adf.png", vimg[0])                                # or .npy for the values
 
 Every `info` is plain JSON (no NaN, no numpy types). The command line (`stemview info | schema | dp | layer |
-virtual | calibrate`, see cli.py) prints it. Problems raise ConfigError with a one-line message.
+virtual | com | calibrate`, see cli.py) prints it. Problems raise ConfigError with a one-line message.
 """
 from __future__ import annotations
 
@@ -19,7 +19,8 @@ from pathlib import Path
 import numpy as np
 
 from . import __version__
-from .config import DatasetConfig, data_config, dump_toml, parse_v1, portable, read_config, toml_kind, url_id
+from .com import com_request
+from .config import DatasetConfig, data_config, dump_toml, parse_v1, portable, read_config, toml_kind, url_id, with_calib
 from .core.cache import file_part
 from .data import Dataset
 from .detectors import KINDS, MAX_DETECTORS, describe, detector_weight, normalize_detector
@@ -173,32 +174,71 @@ def layer(ds: Dataset, lid: str):
     return a, jsonable(dict(dataset=ds.id, kind="layer", layer=ds.layers[lid].info(lid), stats=stats(a)))
 
 
-def calibrate(ds: Dataset):
+def calibrate(ds: Dataset, semi_angle: float | None = None, write: bool = False, cache=None, **values):
     """The mean pattern and what it says about the detector: ((sy, sx) float32, info). `info["fit"]` is the
     bright-field disk (centre, radius in px) or the reason why there is none, `info["detectors"]` the presets made
-    from it, `info["frames"]` [used, in the scan] (null: the pattern comes from the config). Changes nothing."""
+    from it, `info["frames"]` [used, in the scan] (null: the pattern comes from the config), `info["bad"]` the single
+    hot and dead pixels ([y, x], at most 100 each).
+
+    `info["set"]` are the calibration values that follow: the fitted centre if none is configured, k_per_px from the
+    convergence `semi_angle` (mrad), and `values` (keys of [calib]; rotation_deg="auto": from the CoM). They hold for
+    `ds`; `write` puts them into its config file."""
     t0 = time.perf_counter()
-    ov = ds.overview()
+    ov, new = ds.overview(), {k: v for k, v in values.items() if v is not None}
+    if ov.fit["ok"] and ds.calib_source["centre"] is None:
+        new.setdefault("centre", ov.fit["centre"])
+    if semi_angle is not None:
+        if not ov.fit["ok"] or not semi_angle > 0:
+            raise ConfigError(f"{ds.id}: semi-angle {semi_angle}: " + (
+                "must be > 0" if ov.fit["ok"] else f"no bright-field disk to compare with: {ov.fit['reason']}"))
+        new.update(k_per_px=float(f"{semi_angle / ov.fit['radius']:.5g}"), k_unit="mrad")
+    fit = None
+    if new.get("rotation_deg") == "auto":
+        fit = ds.com(com_request({}, ds), cache=cache)[0].fit
+        if not fit["ok"]:
+            raise ConfigError(f"{ds.id}: rotation: {fit['reason']}")
+        flip = new.get("flip", fit["flip"])
+        new["rotation_deg"] = next(c["rotation_deg"] for c in fit["candidates"] if c["flip"] == bool(flip))
+        if flip is not None:
+            new["flip"] = flip
+    ds.calibrate(**new)
+    written = None
+    if write and new:
+        path = Path(ds.cfg.origin)
+        if toml_kind(path) != "config":
+            raise ConfigError(f"{ds.cfg.origin} is not a config: write one with `stemview init` first")
+        try:
+            path.write_text(with_calib(path.read_text(), new))
+        except OSError as e:
+            raise ConfigError(f"{path}: {e}") from None
+        written = str(path)
     return ov.pattern, jsonable(dict(dataset=ds.id, kind="calibrate", frames=ov.frames, fit=ov.fit,
                                      detectors=ov.detectors, calib=ds.meta()["calib"],
-                                     centre_configured=ds.cfg.calib.centre is not None, stats=stats(ov.pattern),
+                                     centre_configured=ds.cfg.calib.centre is not None,
+                                     bad={k: np.argwhere(b)[:100] for k, b in zip(("hot", "dead"), ov.bad)},
+                                     set=new, rotation_fit=fit, written=written, stats=stats(ov.pattern),
                                      seconds=round(time.perf_counter() - t0, 3)))
+
+
+def _detectors(ds, dets) -> list[dict]:
+    """Detector descriptions or names of presets -> normalized detectors."""
+    presets = {d["name"]: d["det"] for d in ds.meta()["detectors"]}
+    if any(isinstance(d, str) and d not in presets for d in dets):
+        presets = {d["name"]: d["det"] for d in ds.overview().detectors} | presets
+    try:
+        return [normalize_detector(presets[d] if isinstance(d, str) and d in presets else d, ds) for d in dets]
+    except (ValueError, KeyError, TypeError) as e:
+        raise ConfigError(f"{ds.id}: detector: {e} (kinds: {', '.join(KINDS)}; presets: "
+                          f"{', '.join(presets) or 'none'})") from None
 
 
 def virtual(ds: Dataset, dets: list[dict], inpaint: bool = True, cache=None):
     """Virtual images of 1 to 8 detectors in one pass over the data: ((K, ny, nx) float32, info). Detectors as in
     the protocol ({"kind": "ring", "r0": 40, "r1": 90}, ...) or a preset's name: a plugin's (`info` lists them under
     "detectors" in the dataset meta) or one of `calibrate` (BF, ABF, ADF, HAADF, total). `cache`: a core.VirtualCache shared with `serve`, or None."""
-    presets = {d["name"]: d["det"] for d in ds.meta()["detectors"]}
-    if any(isinstance(d, str) and d not in presets for d in dets):
-        presets = {d["name"]: d["det"] for d in ds.overview().detectors} | presets
     if not 1 <= len(dets) <= MAX_DETECTORS:
         raise ConfigError(f"give 1 to {MAX_DETECTORS} detectors, got {len(dets)}")
-    try:
-        dets = [normalize_detector(presets[d] if isinstance(d, str) and d in presets else d, ds) for d in dets]
-    except (ValueError, KeyError, TypeError) as e:
-        raise ConfigError(f"{ds.id}: detector: {e} (kinds: {', '.join(KINDS)}; presets: "
-                          f"{', '.join(presets) or 'none'})") from None
+    dets = _detectors(ds, dets)
     w = np.stack([detector_weight(d, ds) for d in dets])
     t0 = time.perf_counter()
     img, cached = ds.virtual_cached(w, inpaint, cache)
@@ -208,10 +248,28 @@ def virtual(ds: Dataset, dets: list[dict], inpaint: bool = True, cache=None):
     return img, jsonable(info)
 
 
+def com(ds: Dataset, maps=("x", "y"), region=None, inpaint: bool = True, cache=None, **request):
+    """Maps made from the centre of mass of the pattern: ((K, ny, nx) float32, info). `maps`: x, y, magnitude,
+    direction, icom, dcom; `region`: a detector or preset name (default: 1.3 x the bright-field disk); the rest as in
+    com.ComRequest (pose, rotation_deg, flip, descan, highpass). `info["com"]` says what was done, with the rotation
+    that would make the field curl-free under "fit"; `info["display"]` has unit and colormap per map."""
+    t0 = time.perf_counter()
+    try:
+        r = com_request(dict(request, maps=maps, region=None if region is None else _detectors(ds, [region])[0]), ds)
+    except ValueError as e:
+        raise ConfigError(f"{ds.id}: {e}") from None
+    c, cached = ds.com(r, inpaint, cache)
+    if r.rotation_deg == "auto" and not c.fit["ok"]:
+        raise ConfigError(f"{ds.id}: rotation: {c.fit['reason']}")
+    img, info = c.maps(r)
+    return img, jsonable(dict(info, dataset=ds.id, kind="com", inpaint=bool(inpaint and ds.correction.has_inpaint),
+                              cached=cached, seconds=round(time.perf_counter() - t0, 3), stats=[stats(a) for a in img]))
+
+
 # --------------------------------------------------------------------------- files
-def save(path, a, meta: dict | None = None, **render) -> tuple[list[str], dict | None]:
+def save(path, a, meta: dict | None = None, each: list[dict] | None = None, **render) -> tuple[list[str], dict | None]:
     """Write a 2D image (or a (K, ny, nx) stack) to `path`: .npy = the float32 values (a stack stays one file),
-    .png = a picture (render.to_rgb options; a stack of K > 1 becomes path_0.png, path_1.png, ...).
+    .png = a picture (render.to_rgb options, `each`: defaults per image; a stack of K > 1 becomes path_0.png, ...).
     Returns (files written, the rendering of the last PNG or None)."""
     path = Path(path).expanduser()
     a = np.asarray(a, np.float32)
@@ -225,7 +283,7 @@ def save(path, a, meta: dict | None = None, **render) -> tuple[list[str], dict |
         files, how = [], None
         for i, im in enumerate(imgs):
             p = path if len(imgs) == 1 else path.with_name(f"{path.stem}_{i}.png")
-            rgb, how = to_rgb(im, **render)
+            rgb, how = to_rgb(im, **dict(each[i] if each else {}, **render))
             write_png(p, rgb, None if meta is None else jsonable(dict(meta, render=how, index=i)))
             files.append(str(p))
         return files, how
