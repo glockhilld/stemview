@@ -2,11 +2,12 @@
 // switches (no stale answers), URL hash, display defaults, DP contrast, virtual images, prefetch, shortcuts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DetectorInfo, DpFrame, DpQuery, LayerImage, SocketHandlers, ViewHash, ViewInfo } from "./lib/contracts";
-import type { DatasetMeta, Detector, DpHeader, Prim, Result } from "./lib/protocol";
+import type { CalibValues, ComRequest, DatasetMeta, Detector, DpHeader, Prim, Result } from "./lib/protocol";
 import { histogram, percentile } from "./lib/histogram";
 import { createShortcuts } from "./lib/ui/shortcuts";
 import { appShortcuts } from "./keys";
-import { defaultDisp, dpRange, neighbours, VIRTUAL_LIVE, Viewer, type Deps, type SocketLike } from "./state.svelte";
+import { calibToml } from "./calibration.svelte";
+import { defaultDisp, dpRange, neighbours, turned, VIRTUAL_LIVE, Viewer, type Deps, type SocketLike } from "./state.svelte";
 
 // ------------------------------------------------------------------ fakes
 
@@ -15,10 +16,11 @@ class FakeSocket implements SocketLike {
   static last(): FakeSocket { return FakeSocket.all[FakeSocket.all.length - 1]; }
   reqs: DpQuery[] = [];
   prefetches: DpQuery[][] = [];
-  virtuals: { dets: Detector[]; inpaint: boolean; rid: number }[] = [];
-  previews: { det: Detector; rid: number }[] = [];
+  virtuals: { dets: Detector[]; com?: ComRequest; inpaint: boolean; rid: number }[] = [];
+  previews: { det: Detector; com?: ComRequest; rid: number }[] = [];
   kept: number[] = [];
   dropped: string[] = [];
+  calibs: CalibValues[] = [];
   cancelledDp = 0;
   cancelledVirtual = 0;
   closed = false;
@@ -27,11 +29,20 @@ class FakeSocket implements SocketLike {
   requestDp(q: DpQuery) { this.reqs.push(q); }
   prefetch(qs: DpQuery[]) { this.prefetches.push(qs); }
   cancelDp() { this.cancelledDp++; }
-  requestVirtual(dets: Detector[], inpaint: boolean) { const rid = ++this.rid; this.virtuals.push({ dets, inpaint, rid }); return rid; }
-  requestPreview(dets: Detector[]) { const rid = ++this.rid; this.previews.push({ det: dets[0], rid }); return rid; }
+  requestVirtual(what: Detector[] | ComRequest, inpaint: boolean) {
+    const rid = ++this.rid;
+    this.virtuals.push(Array.isArray(what) ? { dets: what, inpaint, rid } : { dets: [], com: what, inpaint, rid });
+    return rid;
+  }
+  requestPreview(what: Detector[] | ComRequest) {
+    const rid = ++this.rid;
+    this.previews.push(Array.isArray(what) ? { det: what[0], rid } : { det: what.region!, com: what, rid });
+    return rid;
+  }
   cancelVirtual() { this.cancelledVirtual++; }
   keep(image: number) { this.kept.push(image); return ++this.rid; }
   drop(layer: string) { this.dropped.push(layer); }
+  setCalib(values: CalibValues) { this.calibs.push(values); }
   close() { this.closed = true; }
   // ---- server side
   live() { this.h.status({ state: "live", server: { op: "hello", protocol: 1, version: "0.3.0" } }); }
@@ -772,6 +783,134 @@ describe("virtual detector", () => {
 });
 
 // ------------------------------------------------------------------ shortcuts
+
+describe("centre of mass", () => {
+  const DISPLAY = { cmap: "RdBu_r", symmetric: true, unit: "mrad", range: null };
+  /** The final answer to the latest CoM request. */
+  function com(sock: FakeSocket, more: object = {}, preview = false) {
+    const r = preview ? sock.previews.at(-1)! : sock.virtuals.at(-1)!, [ny, nx] = sock.ds.shape;
+    sock.h.virtual({
+      hdr: { op: "virtual", rid: r.rid, k: 1, done: ny, total: ny, final: true, shape: [ny, nx], ranges: [[-1, 3]], names: [r.com!.maps[0]],
+             display: [DISPLAY], seconds: 0, ...(preview ? { preview: true, step: 1 } : {}),
+             com: { maps: r.com!.maps, region: "r < 9 px", pose: 0, rotation_deg: null, flip: null, bad: { hot: 1, dead: 0 },
+                    fit: { ok: true, rotation_deg: 100, flip: null, quality: 0.9 } }, ...more },
+      images: [new Float32Array(ny * nx).fill(r.rid)],
+    });
+  }
+
+  it("a quantity is computed at once, with the detector as its region; back to the sum", async () => {
+    const s = await boot();
+    v.setQuantity("x");
+    expect(s.virtuals.at(-1)!.com).toEqual({ maps: ["x"], region: null, descan: true, highpass: 0, pose: 0 });
+    com(s);
+    expect([v.mapLayer, v.mapUnit, v.mapName, v.vdText]).toEqual([VIRTUAL_LIVE, "mrad", "x", "r < 9 px"]);
+    expect(v.mapDisplay).toEqual({ cmap: "RdBu_r", vmin: -3, vmax: 3, scale: "linear" });
+    v.setTool("ring");
+    expect(s.virtuals.at(-1)!.com!.region).toEqual(v.det);
+    v.setQuantity("sum");
+    expect(s.virtuals.at(-1)).toEqual({ dets: [v.det], inpaint: true, rid: expect.any(Number) });
+    v.setQuantity("icom");
+    v.setTool("none");
+    expect(s.virtuals.at(-1)!.com).toMatchObject({ maps: ["icom"], region: null });
+  });
+
+  it("a preset made from the bright-field disk is no region for the CoM; a plugin's stays", async () => {
+    auto = { frames: null, fit: { ok: false, reason: "" }, detectors: [BF] };
+    const s = await boot();
+    v.setTool("preset:1");
+    v.setQuantity("x");
+    expect([v.tool, s.virtuals.at(-1)!.com!.region]).toEqual(["none", null]);
+    v.setQuantity("sum");
+    v.setTool("preset:0");
+    v.setQuantity("x");
+    expect(s.virtuals.at(-1)!.com!.region).toEqual(A.detectors[0].det);
+  });
+
+  it("a colormap picked by hand stays while the kind of map stays", async () => {
+    const s = await boot();
+    v.setQuantity("x"); com(s);
+    v.setLayerDisp({ cmap: "PiYG" });
+    v.setQuantity("y"); com(s);
+    expect(v.mapDisplay.cmap).toBe("PiYG");
+    v.setQuantity("direction"); com(s, { display: [{ cmap: "hue", symmetric: false, unit: "°", range: [-180, 180] }], ranges: [[-180, 180]] });
+    expect(v.mapDisplay).toMatchObject({ cmap: "hue", vmin: -180, vmax: 180 });
+  });
+
+  it("sliders preview, also on chunked data once the sums are known; letting go computes", async () => {
+    const s = await boot({ ds: "b" });
+    v.setQuantity("icom");
+    v.setCom({ highpass: 5 }, false);
+    expect(s.previews).toHaveLength(0);                     // nothing computed yet: it would read all the data
+    com(s);
+    v.setCom({ highpass: 9 }, false);
+    v.setRotation({ rotation_deg: 40 }, false);
+    expect(s.previews.map((p) => [p.com!.highpass, p.com!.rotation_deg])).toEqual([[9, undefined], [9, 40]]);
+    com(s, {}, true);
+    expect(v.live!.state).toBe("preview");
+    v.setCom({ pose: 1 }, false);
+    expect(s.previews).toHaveLength(2);                     // another pose: other sums
+    v.setCom({ pose: 0, highpass: 3 });
+    expect(s.virtuals.at(-1)!.com!.highpass).toBe(3);
+  });
+
+  it("rotation belongs to the calibration: asked of the server, then the map is computed again", async () => {
+    const s = await boot();
+    v.setQuantity("x"); com(s);
+    v.useFit();
+    v.useFit(180);
+    expect(s.calibs).toEqual([{ rotation_deg: 100 }, { rotation_deg: -80 }]);   // flip not determined: left as it is
+    const n = s.virtuals.length;
+    s.h.calib({ op: "calib", rid: 9, calib: { ...CALIB, rotation_deg: -80, inv_nm_per_px: 0.2 } });
+    expect(v.calib!.rotation_deg).toBe(-80);
+    expect(v.units).toContain("1/nm");
+    expect(s.virtuals).toHaveLength(n + 1);
+    await v.openDataset("b"); await v.openDataset("a");
+    expect(v.calib!.rotation_deg).toBe(-80);                // kept for the session
+    expect(v.quantity).toBe("sum");
+  });
+
+  it("a kept map keeps its colormap and unit; after a reconnect it is computed again", async () => {
+    const s = await boot();
+    s.live();
+    v.setQuantity("x"); com(s);
+    v.keep();
+    s.h.kept({ op: "kept", rid: s.virtuals.at(-1)!.rid + 1, layers: ["k1"], names: ["CoM x"], display: [DISPLAY] });
+    expect(v.layerMeta).toEqual({ id: "k1", name: "CoM x", group: "virtual", cmap: "RdBu_r", symmetric: true, unit: "mrad" });
+    v.setQuantity("y"); com(s);
+    s.h.status({ state: "retrying" });
+    s.live();
+    expect(s.virtuals.at(-1)!.com!.maps).toEqual(["y"]);
+  });
+});
+
+describe("calibration tool", () => {
+  it("a circle on the disk and the semi-angle give centre and pixel size", async () => {
+    auto = { frames: null, fit: { ok: true, centre: [1.4, 1.6], radius: 1 }, detectors: [BF] };
+    const s = await boot({ ds: "b" });
+    v.setTool("ring");
+    v.openCalib(true);
+    expect([v.tool, v.cal!.circle]).toEqual(["none", { cy: 1.4, cx: 1.6, r: 1 }]);
+    v.vdDown(P(2.1, 1.9)); v.vdMove(P(2.6, 2.4)); v.vdUp(P(2.6, 2.4));        // inside: move
+    expect(v.cal!.circle.cy).toBeCloseTo(1.9); expect(v.cal!.circle.cx).toBeCloseTo(2.1);
+    v.views.dp = { flush() {}, fit() {}, viewInfo: () => ({ scale: 1, px: (n: number) => n / 40, width: 4, height: 4 }) };
+    v.vdDown(P(3.6, 2.4)); v.vdUp(P(4.6, 2.4));                               // its edge: resize
+    expect(v.cal!.circle.r).toBeCloseTo(2);
+    v.cal!.semi = 20; v.cal!.ht = 200;
+    v.applyCalib();
+    expect(s.calibs).toEqual([{ centre: [1.9, 2.1], ht_kv: 200, scan_step: null, k_per_px: 10, k_unit: "mrad" }]);
+    s.h.calib({ op: "calib", rid: 1, calib: { ...B.calib, centre: [1.9, 2.1], k_per_px: 10, mrad_per_px: 10, ht_kv: 200 } });
+    expect([v.kUnit, v.centre]).toEqual(["mrad", [1.9, 2.1]]);
+    v.setTool("disk");
+    expect(v.cal).toBeNull();
+  });
+
+  it("the TOML to copy holds what is known", () => {
+    expect(calibToml({ ...B.calib, source: { centre: null } })).toBe("[calib]\n");
+    expect(calibToml({ ...CALIB, rotation_deg: -80, flip: false }))
+      .toBe('[calib]\ncentre = [3, 4]\nk_per_px = 0.5\nk_unit = "mrad"\nht_kv = 20\nscan_step = 1\nscan_unit = "nm"\nrotation_deg = -80\nflip = false\n');
+    expect([turned(100, 180), turned(-80, 180), turned(0, 180), turned(180, 0)]).toEqual([-80, 100, 180, 180]);
+  });
+});
 
 describe("shortcuts", () => {
   it("one table: arrows / Shift+arrows move, Esc unlocks, ? / p / t toggle", async () => {

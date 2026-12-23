@@ -49,7 +49,7 @@ export function decodeFrame(buf: ArrayBuffer, sig?: [number, number], opts: Deco
       if (hdr.final && !hdr.preview && opts.virtualHists !== false) out.hists = images.map((im) => histogram(im));
       return out;
     }
-    case "hello": case "kept": case "dropped": return { hdr } as Decoded;
+    case "hello": case "kept": case "dropped": case "calib": return { hdr } as Decoded;
     case "error": return { hdr };
     default: throw new Error(`unknown frame op ${JSON.stringify((hdr as { op: unknown }).op)}`);
   }

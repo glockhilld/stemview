@@ -11,6 +11,7 @@
     layers: "M12 3 3 8l9 5 9-5-9-5zM3 13l9 5 9-5",
     keyboard: "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10",
     download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+    target: "M12 19a7 7 0 1 0 0-14 7 7 0 1 0 0 14zM12 2v5M12 17v5M2 12h5M17 12h5",
     window: "M14 4h6v6M20 4l-8 8M18 14v5H5V6h5",
   } as const;
   export type IconName = keyof typeof ICONS;

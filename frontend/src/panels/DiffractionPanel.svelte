@@ -7,7 +7,7 @@
   import type { OverlayFn } from "../lib/contracts";
   import type { Scale } from "../lib/contracts";
   import type { KUnit } from "../lib/protocol";
-  import type { Viewer } from "../state.svelte";
+  import type { Quantity, Viewer } from "../state.svelte";
   import { CMAPS } from "../lib/gl/colormaps";
   import ImageView from "../lib/gl/ImageView.svelte";
   import { drawDPOverlay } from "../lib/overlay/draw";
@@ -19,6 +19,8 @@
   import Select from "../lib/ui/Select.svelte";
   import Toggle from "../lib/ui/Toggle.svelte";
   import Toolbar from "../lib/ui/Toolbar.svelte";
+  import CalibBar from "./CalibBar.svelte";
+  import ComMenu from "./ComMenu.svelte";
   import ExportMenu from "./ExportMenu.svelte";
 
   let { v }: { v: Viewer } = $props();
@@ -30,6 +32,8 @@
   });
 
   const cmapOptions = CMAPS.map((c) => ({ value: c, label: c }));
+  const quantities = [["sum", "sum"], ["x", "CoM x"], ["y", "CoM y"], ["magnitude", "|CoM|"], ["direction", "CoM direction"],
+    ["icom", "iCoM"], ["dcom", "dCoM"]].map(([value, label]) => ({ value, label }));
   let presetsOpen = $state(false);
   const groupList = $derived(v.ds?.overlay_groups ?? []);
   const groupsOn = $derived(groupList.filter((g) => v.groups[g.id] !== false).length);
@@ -41,6 +45,7 @@
       sig: v.sig, centre: v.centre, prims: v.prims, vectorScale: v.vectorScale, hoverKey: v.hoverKey,
       visible: (g: string) => groups[g] !== false,
       mask: v.showMask ? v.mask : null, axes: v.showAxes ? { factor: v.k.f, unit: v.k.u } : null, det: v.det,
+      circle: v.cal ? { ...v.cal.circle } : null,
     };
     return (c, vi) => drawDPOverlay(c, vi, o);
   });
@@ -78,21 +83,24 @@
       {:else}
         <span class="muted">no overlay groups</span>
       {/each}
+      <Toggle label="k axes" checked={v.showAxes} onchange={(on) => { v.showAxes = on; }}
+              title="k axes through the DP centre (kx → right, ky → down, detector frame)" />
       <NumberField label="vectors ×" value={v.vectorScale} min={0} step={1}
                    title="vectors (arrows) are drawn magnified by this factor; 0 hides them"
                    onchange={(x) => { v.vectorScale = Math.max(0, x); }} />
     </Popover>
     <Toggle label="mask" checked={v.showMask} onchange={(on) => { v.showMask = on; }}
             title="masked detector pixels: inpainted (red), beam stop (blue)" />
-    <Toggle label="k axes" checked={v.showAxes} onchange={(on) => { v.showAxes = on; }}
-            title="k axes through the DP centre (kx → right, ky → down, detector frame)" />
     <span class="spacer"></span>
-    <Select label="k in" value={v.kUnit} options={unitOptions} onchange={(u) => v.setKUnit(u as KUnit)}
+    <Select ariaLabel="k unit" value={v.kUnit} options={unitOptions} onchange={(u) => v.setKUnit(u as KUnit)}
             title="unit for k: readout, axes, detector parameters and k values in the info tables" />
+    <button type="button" class="ghost icon" aria-label="calibrate" aria-pressed={v.cal != null} onclick={() => v.openCalib(!v.cal)}
+            title="calibrate: put a circle on the bright-field disk (centre, detector pixel size), voltage, scan step"><Icon name="target" /></button>
   </Toolbar>
+  {#if v.cal}<CalibBar {v} cal={v.cal} />{/if}
   <div class="image">
     <ImageView bind:this={view} image={v.dp?.image ?? null} display={v.dpDisplay} {overlay}
-               cursor={v.tool === "none" ? "crosshair" : "cell"}
+               cursor={v.cal ? "move" : v.tool === "none" ? "crosshair" : "cell"}
                onhover={(p) => v.dpHover(p)} ondown={(p) => v.vdDown(p)} onmove={(p) => v.vdMove(p)}
                onup={(p) => v.vdUp(p)} onclick={() => v.vdUp(null)} oncancel={() => v.cancelDrag()} onstats={(s) => v.onStats("dp", s)} />
   </div>
@@ -114,6 +122,11 @@
         {/each}
       </Popover>
     {/if}
+  </Toolbar>
+  <Toolbar label="quantity">
+    <Select ariaLabel="quantity" title="what is computed from the detector's pixels: their sum, or the centre of mass of the pattern in them (without a detector: in a little more than the bright-field disk)"
+            value={v.quantity} options={quantities} onchange={(q) => v.setQuantity(q as Quantity)} />
+    {#if v.quantity !== "sum"}<ComMenu {v} />{/if}
     <span class="grow muted" title={v.vdLine}>{v.vdText}</span>
     {#if v.vdBadge && v.vdBadge !== "done"}<span class="badge mono" class:bad={v.vdBadge === "failed"} title={v.vdLine}>{v.vdBadge}</span>{/if}
     {#if v.virt}
