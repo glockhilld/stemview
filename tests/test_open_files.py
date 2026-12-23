@@ -75,6 +75,8 @@ def test_mib_headers(tmp_path, vol):
     stack = vol.reshape(-1, *SIG)
     p = write_mib(tmp_path / "t.mib", stack, hdr={"Frames in Acquisition (Number)": 36, "Frames per Trigger (Number)": 9})
     assert open_frames(str(p)).nav_shape == (4, 9)
+    p = write_mib(tmp_path / "all.mib", stack, hdr={"Frames in Acquisition (Number)": 36, "Frames per Trigger (Number)": 36})
+    assert open_frames(str(p)).nav_shape == (6, 6)                      # one trigger started everything: says nothing
     p = write_mib(tmp_path / "one.mib", stack, hdr={"Frames in Acquisition (Number)": 36, "Frames per Trigger (Number)": 1})
     assert open_frames(str(p)).metadata["scan_from"] == "assumed square"
     # a scan of 4 x 8 with one flyback frame per row whose header does not know about it
@@ -334,3 +336,29 @@ def test_open_dataset_reports_one_line(tmp_path):
     with pytest.raises(ConfigError) as e:
         headless.open_dataset(tmp_path / "bad.npy")
     assert "bad.npy" in str(e.value)
+
+
+ACQUISITION = """<root name="run1"><raw_file filename="{raw}"/>
+<scan_parameters mode="search"><scan_resolution_y>64</scan_resolution_y><scan_resolution_x>64</scan_resolution_x></scan_parameters>
+<scan_parameters mode="acquire"><scan_resolution_y>2</scan_resolution_y><scan_resolution_x>3</scan_resolution_x>
+<scan_size>0.4</scan_size></scan_parameters>
+<iom_measurements><full_scan_field_of_view><scale_factor>0.72</scale_factor><x>{fx}</x><y>{fy}</y></full_scan_field_of_view>
+<high_voltage>{hv}</high_voltage></iom_measurements></root>"""
+
+
+@pytest.mark.parametrize("fx, fy, hv, calib", [
+    ("1.2e-09", "8e-10", "300000.0", dict(ht_kv=300.0, scan_step=0.4, scan_unit="nm")),
+    ("1.2e-09", "1.2e-09", "300000.0", dict(ht_kv=300.0)),             # other steps in y than in x: not one number
+    ("None", "", "0.0", {})])
+def test_empad_acquisition_xml(tmp_path, fx, fy, hv, calib):
+    """The .xml is named after the acquisition and names its .raw; the field of view is that of the scan (scan_size is in
+    it already)."""
+    p = write_empad(tmp_path / "scan_x3_y2.raw", np.zeros((6, 128, 128), np.float32))
+    (tmp_path / "a_other.xml").write_text(ACQUISITION.format(raw="scan_x9_y9.raw", fx="9e-9", fy="9e-9", hv="80000"))
+    (tmp_path / "broken.xml").write_text("<root")
+    (tmp_path / "run1.xml").write_text(ACQUISITION.format(raw="scan_x3_y2.raw", fx=fx, fy=fy, hv=hv))
+    r = open_frames(str(p))
+    assert r.nav_shape == (2, 3) and r.metadata["scan_from"] == "header run1.xml" and r.metadata["calib"] == calib
+    c = Dataset(dict(schema=1, id="e", source=dict(reader="frames", poses=[str(p)]))).meta()["calib"]
+    assert c["ht_kv"] == calib.get("ht_kv") and c["scan_step"] == calib.get("scan_step", 0) and \
+        c["source"]["scan_step"] == ("file" if "scan_step" in calib else None)

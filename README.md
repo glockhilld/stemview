@@ -191,7 +191,7 @@ Every command that takes a CONFIG also takes a data file:
 |---|---|---|
 | HDF5 / EMD / HyperSpy (`.h5`, `.hdf5`, `.emd`, `.hspy`) | see [HDF5 / EMD files](#hdf5--emd-files-hdf5-reader); name a dataset inside with `scan.h5:/path` | 4D data has it; 3D stacks as below |
 | `.npy` | 4D `(ny, nx, sy, sx)`, or a 3D stack `(frames, sy, sx)` | 4D data has it; 3D stacks as below |
-| EMPAD `.raw` | size is a multiple of 130 × 128 float32 | the `.xml` next to it, or `..._x256_y256.raw` |
+| EMPAD `.raw` | size is a multiple of 130 × 128 float32 | the `.xml` of the acquisition next to it (also voltage and scan step), or `..._x256_y256.raw` |
 | Merlin `.mib` | header; counting modes U08, U16, U32, one file per scan | the `.hdr` next to it |
 | raw binary | describe it: `--source dtype=uint16 --source sig=256,256`, and `offset` / `gap` (bytes before the first frame / between frames) | as below |
 | raw_csr descriptor | `.toml` with `filetype = "raw_csr"` | in the descriptor |
@@ -199,7 +199,7 @@ Every command that takes a CONFIG also takes a data file:
 The scan shape of a stack of frames is taken from `--source scan=NY,NX`, then from the file, then from its name, else
 a square is assumed. It has to agree with the number of frames: otherwise stemview refuses and lists shapes that would
 fit, because a wrong shape shears the image without looking like an error. (With an explicit `scan`, a few frames after
-the last row may be left over.) The header line says what the shape was taken from. `skip_frames` drops frames at the start, `flyback` at the end of every scan row. Pixel sizes stored in HDF5 files
+the last row may be left over.) The header line says what the shape was taken from. `skip_frames` drops frames at the start, `flyback` at the end of every scan row. Pixel sizes and voltages stored with the data (HDF5, the EMPAD `.xml`)
 are used where a config does not set them (marked *from the file*). The detector is shown as stored, without flips.
 
 `stemview init scan.mib -o scan.toml` writes all of this as a config, the place to add a calibration, masks or maps.
