@@ -1,4 +1,5 @@
-<!-- Labelled range input: `oninput` while it moves, `onchange` when it is let go (or moved with the keys). -->
+<!-- Labelled range input: `oninput` while it moves, `onchange` once when it is let go (or moved with the keys), also at
+     the value it started from, for which the browser reports no change. -->
 <script lang="ts">
   interface Props {
     value: number;
@@ -8,16 +9,25 @@
     min: number;
     max: number;
     step?: number;
+    disabled?: boolean;
     oninput?: (v: number) => void;
     onchange?: (v: number) => void;
   }
-  let { value, label, text, title, min, max, step = 1, oninput, onchange }: Props = $props();
+  let { value, label, text, title, min, max, step = 1, disabled = false, oninput, onchange }: Props = $props();
+  let moved = false;
   const read = (e: Event) => (e.currentTarget as HTMLInputElement).valueAsNumber;
+  function done(v: number) { moved = false; onchange?.(v); }
+  function released(e: Event) {
+    const v = read(e);
+    setTimeout(() => { if (moved) done(v); });       // after the browser's own change event, if there is one
+  }
 </script>
 
 <label class="field" {title}>
   <span class="cap">{label}</span>
-  <input type="range" {value} {min} {max} {step} oninput={(e) => oninput?.(read(e))} onchange={(e) => onchange?.(read(e))} />
+  <!-- min, max and step before value: the browser clamps a value to the limits it has at that moment -->
+  <input type="range" {min} {max} {step} {value} {disabled} oninput={(e) => { moved = true; oninput?.(read(e)); }}
+         onchange={(e) => done(read(e))} onpointerup={released} onpointercancel={released} onblur={released} />
   <span class="mono val">{text ?? value}</span>
 </label>
 

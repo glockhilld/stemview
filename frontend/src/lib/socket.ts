@@ -368,7 +368,7 @@ export class DatasetSocket implements DatasetSocketApi {
       case "dp": return this.onDp(hdr, buf, received);
       case "virtual": return this.onVirtual(hdr, buf);
       case "kept": this.asked.delete(hdr.rid); return this.handlers.kept(hdr);
-      case "calib": this.asked.delete(hdr.rid); return this.handlers.calib(hdr);
+      case "calib": if (hdr.rid != null) this.asked.delete(hdr.rid); return this.handlers.calib(hdr);
     }
   }
 

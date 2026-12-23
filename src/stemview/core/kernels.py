@@ -98,6 +98,16 @@ def _dot_swapped(w, v, swap):
 
 
 @numba.njit(nogil=True, cache=True)
+def _dot_used(w, v):
+    """_dot over the non-zero weights only (slow): a broken pixel that is NaN in the data, but has no weight."""
+    acc = 0.0
+    for x in range(len(w)):
+        if w[x] != 0:
+            acc += np.float64(w[x]) * np.float64(v[x])
+    return acc
+
+
+@numba.njit(nogil=True, cache=True)
 def _add(acc, v):
     for x in range(len(acc)):
         acc[x] += v[x]
@@ -129,8 +139,9 @@ def dense_virtual(buf, first, stride, frames, w, lo, hi, swap, out):
                     a, b = lo[k, y], hi[k, y]
                     if b > a:
                         o = first + f * stride + y * sx
-                        acc += _dot_swapped(w[k, y, a:b], buf[o + a:o + b], swap) if swap else \
+                        s = _dot_swapped(w[k, y, a:b], buf[o + a:o + b], swap) if swap else \
                             _dot(w[k, y, a:b], buf[o + a:o + b])
+                        acc += s if s == s else _dot_used(w[k, y, a:b], buf[o + a:o + b])
             out[k, i] = acc
 
 

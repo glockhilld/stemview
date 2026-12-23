@@ -225,8 +225,9 @@ def test_hello_ok(make_ds):
         dp = await ask(conn, dict(op="dp", rid=4, y0=0, x0=0))
         conn.close()
         return hello, dp
-    (hh, hp), (dh, _) = run({"single": make_ds("single")}, go)
-    assert hh == dict(op="hello", protocol=PROTOCOL, version=stemview.__version__, accept=[]) and hp == b""
+    ds = make_ds("single")
+    (hh, hp), (dh, _) = run({"single": ds}, go)
+    assert hh == dict(op="hello", protocol=PROTOCOL, version=stemview.__version__, accept=[], calib=ds.meta()["calib"]) and hp == b""
     assert dh["op"] == "dp" and dh["rid"] == 4
 
 
@@ -616,7 +617,7 @@ def test_closing_the_page_stops_its_job(make_ds, monkeypatch):
     """Every visit to a dataset without maps starts an image; a closed tab must not block the next one."""
     ds, seen = make_ds("single"), []
 
-    def virtual(w, inpaint=True, block=16, cancel=None, progress=None, poses=None):
+    def virtual(w, inpaint=True, block=16, cancel=None, progress=None, **_):
         t0 = time.perf_counter()
         while not cancel() and time.perf_counter() - t0 < 5:
             time.sleep(0.01)

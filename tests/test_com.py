@@ -5,6 +5,7 @@ import tomllib
 
 import numpy as np
 import pytest
+import scipy.sparse as sp
 
 from helpers import random_volume, write_raw_csr
 from stemview import cli, headless
@@ -12,7 +13,7 @@ from stemview.com import (ComRequest, com_request, divergence, fit_rotation, int
 from stemview.data import Dataset
 from stemview.errors import ConfigError
 from stemview.overview import bad_pixels
-from test_server_ws import ask, recv, ws_session
+from test_server_ws import ask, connect, recv, ws_session
 
 NAV, SIG, R = (40, 52), (48, 56), 9.0
 CENTRE = (24.3, 27.6)
@@ -181,9 +182,9 @@ def test_direction_is_blank_where_there_is_only_noise():
     v[0, :, 20:] += 5
     from stemview.com import Com
     from stemview.core import Calibration
-    ds.calib, ds.sig_shape, ds.n_poses = Calibration((0, 0)), (1, 1), 1
+    ds.calib, ds.sig_shape, ds.n_poses, ds.mrad_per_px, ds.centre = Calibration((0, 0)), (1, 1), 1, 0, (0, 0)
     sums = np.stack([np.ones((40, 40)), v[1], v[0]]).astype(np.float32)
-    img, info = Com(ds, sums, "all", {}).maps(ComRequest(("direction",), descan=False))
+    img, info = Com(ds, sums, {}).maps(ComRequest(("direction",), dict(kind="disk", cy=0, cx=0, r1=1), descan=False))
     assert np.isfinite(img[0, :, 20:]).all() and np.abs(img[0, :, 20:]).max() < 6
     assert np.isnan(img[0, :, :20]).mean() > 0.4 and info["display"][0]["range"] == [-180, 180]
 
@@ -204,6 +205,88 @@ def test_bad_pixels_stand_alone():
     assert not any(b.any() for b in bad_pixels(sparse)) and not any(b.any() for b in bad_pixels(np.zeros((9, 9))))
 
 
+@pytest.mark.parametrize("sigma", [0.3, 0.45])
+def test_a_sharp_spot_is_no_hot_pixel(sigma):
+    """A parallel beam on one pixel, or split between two."""
+    from scipy.special import erf
+
+    def part(at, n):                                                    # of the spot in every pixel of an axis
+        return np.diff(erf((np.arange(n + 1) - 0.5 - at) / (sigma * 2 ** 0.5))) / 2
+    for x in (31, 31.5):
+        img = np.random.default_rng(0).poisson(2e5 * part(24, SIG[0])[:, None] * part(x, SIG[1]) + 1).astype(float)
+        assert not any(b.any() for b in bad_pixels(img)), (sigma, x)
+
+
+@pytest.mark.parametrize("background", [-1.0, 0.0, 0.05])
+def test_a_subtracted_background_makes_no_dead_pixels(background):
+    rng = np.random.default_rng(0)
+    disk = 1e5 / (1 + np.exp((np.hypot(YY - 24, XX - 27) - R) / 0.6))
+    img = disk + 2304 * background + rng.normal(0, 150, SIG)
+    img[20, 25] = 0; img[2, 3] = 1e5
+    hot, dead = bad_pixels(img)
+    assert np.argwhere(hot).tolist() == [[2, 3]] and np.argwhere(dead).tolist() == [[20, 25]]
+
+
+def masked(vol, root, rows, scale=1.0):
+    """Config tables: detector rows masked, each inpainted as the mean of the rows around the gap."""
+    mask = np.zeros(SIG, bool); mask[rows] = True
+    a, b = min(rows) - 1, max(rows) + 1
+    n = SIG[1]
+    W = sp.csr_matrix((np.full(2 * n * len(rows), 0.5), (np.repeat(np.arange(n * len(rows)), 2),
+                      np.concatenate([[a * n + x, b * n + x] for _ in rows for x in range(n)]))), (n * len(rows), n * SIG[0]))
+    np.save(root / "mask.npy", mask); sp.save_npz(root / "W.npz", W)
+    return dict(correction=dict(mask=str(root / "mask.npy"), inpaint=str(root / "W.npz")))
+
+
+def test_a_hot_pixel_beside_an_inpainted_gap_is_left_out_as_well(scan, tmp_path):
+    vol = scan[1].copy()
+    hot = vol.copy()
+    hot[:, :, 27, 30] = 3000 + (np.arange(NAV[1]) * 60).astype("<u2")
+    np.save(tmp_path / "a.npy", vol); np.save(tmp_path / "b.npy", hot)
+    tables = masked(vol, tmp_path, [28, 29])
+    (a, _), (b, info) = (headless.com(dataset(tmp_path / f, **tables), ("x", "y")) for f in ("a.npy", "b.npy"))
+    assert info["com"]["bad"] == dict(hot=1, dead=0) and np.nanmax(np.abs(a - b)) < 0.15 and corr(a[1], b[1]) > 0.99
+
+
+def test_single_counts_beside_an_inpainted_gap_are_not_hot(tmp_path):
+    rng = np.random.default_rng(0)
+    img = rng.poisson(0.02, (96, 96)).astype(float)
+    mask = np.zeros((96, 96), bool); mask[40:42] = True
+    img[mask] = 1e-6                                                    # what an inpainting operator leaves behind
+    assert not any(b.any() for b in bad_pixels(img, mask))
+
+
+def test_a_defect_of_several_poses_is_found_on_the_detector(scan, tmp_path):
+    """The aligned sum of poses with offsets dilutes a defect; the raw one does not."""
+    vols = [scan[1].copy() for _ in range(3)]
+    for v in vols:
+        v[:, :, 20, 30] = 0; v[:, :, 5, 5] = 60
+    tomls = [str(write_raw_csr(tmp_path, f"p{k}", v)) for k, v in enumerate(vols)]
+    ds = Dataset(dict(schema=1, id="three", source=dict(poses=tomls), align=dict(dp_offsets=[[0, 0], [2, 1], [-1, 3]])))
+    hot, dead = ds.overview().bad
+    assert np.argwhere(hot).tolist() == [[5, 5]] and np.argwhere(dead).tolist() == [[20, 30]]
+    for k in range(3):
+        assert headless.com(ds, pose=k, region=dict(kind="disk", cy=24, cx=27, r1=14))[1]["com"]["bad"] == dict(hot=0, dead=1)
+
+
+def test_float_data_with_nan_pixels_and_blank_frames(scan, tmp_path):
+    """EMPAD-like: 150 units per electron, readout noise around 0, a broken pixel, some frames without beam."""
+    vol = scan[1] * np.float32(150) + np.random.default_rng(0).normal(0, 40, scan[1].shape).astype("<f4")
+    np.save(tmp_path / "clean.npy", vol)
+    blank = [(3, 4), (3, 5), (20, 7), (31, 40)]
+    for y, x in blank:
+        vol[y, x] = np.random.default_rng(y + x).normal(0.02, 40, SIG)
+    vol[:, :, 20, 30] = np.nan
+    np.save(tmp_path / "f.npy", vol)
+    good, _ = headless.com(dataset(tmp_path / "clean.npy"), ("x", "icom"))
+    img, info = headless.com(dataset(tmp_path / "f.npy"), ("x", "icom"))
+    empty = set(map(tuple, np.argwhere(np.isnan(img[0])).tolist()))
+    assert empty == {(0, 0), (7, 9), (7, 10), (33, 50), *blank} and info["com"]["bad"]["dead"] == 1
+    assert info["com"]["fit"]["ok"] and corr(img[0], good[0]) > 0.99 and corr(img[1], good[1]) > 0.99
+    ds = dataset(tmp_path / "f.npy")                                    # NaN under a weight still shows
+    assert np.isnan(ds.virtual(np.ones(SIG, np.float32))).all()
+
+
 def test_a_hot_pixel_does_not_reach_the_com(scan, tmp_path, capsys):
     root, vol, *_ = scan
     broken = vol.copy()
@@ -215,6 +298,36 @@ def test_a_hot_pixel_does_not_reach_the_com(scan, tmp_path, capsys):
     assert np.nanmax(np.abs(img - good)) < 0.1 and corr(img[0], good[0]) > 0.99
     _, out = run(capsys, "calibrate", tmp_path / "hot.npy")
     assert out["bad"] == dict(hot=[[17, 30]], dead=[])
+
+
+# --------------------------------------------------------------------------- which rotation
+def test_flip_given_calibrated_or_fitted(tmp_path):
+    """Lamellae: the data give an angle for each flip; the calibrated or requested flip picks one, everywhere the same."""
+    field = np.stack([1.2 * np.sin(GX / 3), 0 * GX])
+    np.save(tmp_path / "lam.npy", frames(detector_shift(field, 25, True)))
+    ds = dataset(tmp_path / "lam.npy", calib=dict(flip=True))
+    c, _ = ds.com(ComRequest())
+    assert c.fit["flip"] is None and abs(c.rotation()["rotation_deg"] - 25) < 3 and abs(c.rotation(False)["rotation_deg"] + 25) < 3
+    info = headless.com(ds, rotation_deg="auto")[1]["com"]
+    assert info["flip"] is True and abs(info["rotation_deg"] - 25) < 3 and abs(info["fit"]["rotation_deg"] - 25) < 3
+    info = headless.com(ds, rotation_deg="auto", flip=False)[1]["com"]
+    assert info["flip"] is False and abs(info["rotation_deg"] + 25) < 3
+    new = headless.calibrate(ds, rotation_deg="auto")[1]["set"]
+    assert "flip" not in new and abs(new["rotation_deg"] - 25) < 3
+    assert "not calibrated flipped" in headless.com(dataset(tmp_path / "lam.npy", calib=dict(flip=True)))[1]["names"][0]
+
+
+def test_names_follow_the_calibration_and_the_overview_does_not(scan):
+    ds = dataset(scan[0] / "scan.npy", calib=dict(centre=list(CENTRE)))
+    ds.calibrate(centre=[3, 3], k_per_px=1.0)
+    assert ds.overview().fit["ok"]                                      # fitted at the configured centre
+    region = dict(kind="ring", cy=24, cx=27, r0=2, r1=10)
+    assert "(2-10 mrad)" in headless.com(ds, region=region)[1]["names"][0]
+    ds.calibrate(k_per_px=2.0)
+    assert "(4-20 mrad)" in headless.com(ds, region=region)[1]["names"][0]
+    with pytest.raises(ConfigError, match="out of range"):
+        ds.calibrate(ht_kv=1e-323)
+    assert ds.meta()["calib"]["ht_kv"] is None
 
 
 # --------------------------------------------------------------------------- requests, memory, cache
@@ -303,6 +416,27 @@ def test_com_over_the_websocket(scan, run_server, monkeypatch):
     assert all(h["op"] == "error" for h, _ in bad) and "com maps" in bad[2][0]["message"]
 
 
+def test_a_calibration_reaches_every_window(scan, run_server):
+    ds = dataset(scan[0] / "scan.npy")
+
+    async def body(conn, base, client):
+        other = await connect(base, "scan")
+        await ask(other, dict(op="hello", protocol=1))
+        mine, _ = await ask(conn, dict(op="calib", rid=3, set=dict(ht_kv=80)))
+        theirs, _ = await recv(other)
+        other.close()
+        late = await connect(base, "scan")
+        hello, _ = await ask(late, dict(op="hello", protocol=1))
+        late.close()
+        failed, _ = await ask(conn, dict(op="virtual", rid=4, com=dict(rotation_deg="auto", region=dict(kind="disk", cy=1, cx=1, r1=2))))
+        while failed["op"] == "virtual" and not failed["final"]:
+            failed, _ = await recv(conn)
+        return mine, theirs, hello, failed
+    mine, theirs, hello, failed = ws_session(run_server, {"scan": ds}, "scan", body)
+    assert mine["rid"] == 3 and theirs["rid"] is None and mine["calib"] == theirs["calib"] == hello["calib"]
+    assert failed["op"] == "error" and "rotation" in failed["message"]
+
+
 def test_previews_of_chunked_data_start_once_the_sums_are_known(scan, run_server, monkeypatch):
     ds = dataset(scan[0] / "scan.npy")
     monkeypatch.setattr(ds.poses[0], "can_step", False)
@@ -321,7 +455,7 @@ def test_com_command(scan, tmp_path, capsys):
     code, out = run(capsys, "com", f, "--map", "icom", "--map", "direction", "--rotation", "auto", "--highpass", "30",
                     "--no-cache", "-o", tmp_path / "m.png")
     assert code == 0 and out["files"] == [str(tmp_path / "m_0.png"), str(tmp_path / "m_1.png")]
-    assert out["render"]["cmap"] == "hue" and [out["render"]["lo"], out["render"]["hi"]] == [-180, 180]
+    assert [r["cmap"] for r in out["render"]] == ["gray", "hue"] and [out["render"][1]["lo"], out["render"][1]["hi"]] == [-180, 180]
     assert "high-pass 30 px" in out["names"][0] and out["com"]["fit"]["ok"]
     code, out = run(capsys, "com", f, "--region", "BF", "--no-cache", "-o", tmp_path / "m.npy")
     assert code == 0 and np.load(tmp_path / "m.npy").shape == (2, *NAV) and out["com"]["rotation_deg"] is None
@@ -334,7 +468,7 @@ def test_calibrate_writes_the_config(scan, tmp_path, capsys):
     code, out = run(capsys, "calibrate", f, "--write")
     assert code == 1 and "stemview init" in out["error"]
     assert run(capsys, "init", f, "-o", cfg)[0] == 0
-    text = "# my scan\n" + cfg.read_text() + "\n[calib]   # by hand\nscan_step = 0.1  # guess\n\n[[layer]]\nid = \"a\"\nname = \"a\"\n" \
+    text = "# my scan\n" + cfg.read_text() + "\n[calib]   # by hand\nscan_step = 0.1  # guess\n\n# --- maps ---\n[[layer]]\nid = \"a\"\nname = \"a\"\n" \
            f"array = \"{tmp_path / 'a.npy'}\"\n"
     np.save(tmp_path / "a.npy", np.zeros(NAV))
     cfg.write_text(text)
@@ -345,7 +479,14 @@ def test_calibrate_writes_the_config(scan, tmp_path, capsys):
     new = tomllib.loads(cfg.read_text())
     assert new["calib"] == out["set"] and new["calib"]["flip"] is True and new["calib"]["scan_step"] == 0.25
     assert new["calib"]["k_per_px"] == pytest.approx(18 / R, rel=0.05) and np.allclose(new["calib"]["centre"], CENTRE, atol=1.5)
-    assert cfg.read_text().startswith("# my scan\n") and "[calib]   # by hand" in cfg.read_text() and new["layer"][0]["id"] == "a"
+    assert cfg.read_text().startswith("# my scan\n") and "[calib]   # by hand\nscan_step = 0.25  # guess\n" in cfg.read_text()
+    assert "\n\n# --- maps ---\n[[layer]]" in cfg.read_text() and new["layer"][0]["id"] == "a"
+    before = cfg.read_bytes()
+    code, out = run(capsys, "calibrate", cfg, "--ht", "80", "--write", "-o", tmp_path / "m.bad")
+    assert code == 1 and cfg.read_bytes() == before                     # nothing is written if the output fails
+    cfg.write_bytes(before.replace(b"\n", b"\r\n"))
+    assert run(capsys, "calibrate", cfg, "--ht", "80", "--write")[0] == 0
+    assert cfg.read_bytes().count(b"\n") == cfg.read_bytes().count(b"\r\n") == before.count(b"\n")
     code, out = run(capsys, "calibrate", cfg)
     assert out["calib"]["source"]["centre"] == "config" and out["set"] == {}
 

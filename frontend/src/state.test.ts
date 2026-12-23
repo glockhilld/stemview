@@ -6,7 +6,7 @@ import type { CalibValues, ComRequest, DatasetMeta, Detector, DpHeader, Prim, Re
 import { histogram, percentile } from "./lib/histogram";
 import { createShortcuts } from "./lib/ui/shortcuts";
 import { appShortcuts } from "./keys";
-import { calibToml } from "./calibration.svelte";
+import { calibToml, CalibTool } from "./calibration.svelte";
 import { defaultDisp, dpRange, neighbours, turned, VIRTUAL_LIVE, Viewer, type Deps, type SocketLike } from "./state.svelte";
 
 // ------------------------------------------------------------------ fakes
@@ -869,6 +869,68 @@ describe("centre of mass", () => {
     expect(v.quantity).toBe("sum");
   });
 
+  it("a calibration changed elsewhere, or lost with the server, arrives; the map looked at stays", async () => {
+    const s = await boot();
+    s.live();
+    v.setQuantity("x"); com(s);
+    await v.selectLayer("total");
+    const n = s.virtuals.length;
+    s.h.calib({ op: "calib", rid: null, calib: { ...CALIB, scan_step: 3 } });
+    expect([v.calib!.scan_step, s.virtuals.length]).toEqual([3, n + 1]);
+    com(s);
+    expect(v.mapLayer).toBe("total");
+    s.h.status({ state: "live", server: { op: "hello", protocol: 1, version: "x", calib: CALIB } });
+    expect(v.calib!.scan_step).toBe(CALIB.scan_step);
+    const m = s.virtuals.length;
+    s.h.calib({ op: "calib", rid: null, calib: { ...CALIB } });
+    expect(s.virtuals).toHaveLength(m);                     // the same values: nothing to do
+  });
+
+  it("CoM and calibration chosen before the mean pattern has arrived are kept", async () => {
+    auto = { frames: null, fit: { ok: true, centre: [1, 1], radius: 1 }, detectors: [BF] };
+    holdDetector = deferred();
+    hash = { ds: "b" };
+    v = new Viewer(deps());
+    const opening = v.boot();
+    await settle();
+    const s = FakeSocket.last();
+    v.setQuantity("icom");
+    holdDetector.resolve();
+    await opening;
+    expect([v.tool, s.virtuals.length]).toEqual(["none", 1]);
+    v.setQuantity("sum");
+    expect(s.virtuals).toHaveLength(1);
+  });
+
+  it("back from a CoM map to the sum: the preset it replaced", async () => {
+    auto = { frames: null, fit: { ok: false, reason: "" }, detectors: [BF] };
+    const s = await boot({ ds: "b" });
+    expect(v.tool).toBe("preset:0");
+    v.setQuantity("x");
+    v.setQuantity("sum");
+    expect([v.tool, s.virtuals.at(-1)!.dets]).toEqual(["preset:0", [BF.det]]);
+  });
+
+  it("a preview that fails leaves the finished map; none is asked for while the exact one is computed", async () => {
+    const s = await boot({ ds: "b" });
+    v.setQuantity("x"); com(s);
+    v.setCom({ descan: false });
+    v.setCom({ highpass: 2 }, false);
+    expect(s.previews).toHaveLength(0);
+    com(s);
+    v.setCom({ highpass: 3 }, false);
+    s.h.error({ op: "error", rid: s.previews.at(-1)!.rid, message: "no live previews" });
+    expect([v.mapLayer, v.live!.state, v.virt]).toEqual([VIRTUAL_LIVE, "exact", null]);
+  });
+
+  it("rows of one kind of map are not filled up with another", async () => {
+    const s = await boot();
+    v.setQuantity("x"); com(s);
+    v.setRotation({ rotation_deg: 1 }, false); com(s, {}, true);
+    v.setQuantity("y");
+    expect(v.virt!.over).toBe(false);
+  });
+
   it("a kept map keeps its colormap and unit; after a reconnect it is computed again", async () => {
     const s = await boot();
     s.live();
@@ -895,13 +957,25 @@ describe("calibration tool", () => {
     v.views.dp = { flush() {}, fit() {}, viewInfo: () => ({ scale: 1, px: (n: number) => n / 40, width: 4, height: 4 }) };
     v.vdDown(P(3.6, 2.4)); v.vdUp(P(4.6, 2.4));                               // its edge: resize
     expect(v.cal!.circle.r).toBeCloseTo(2);
-    v.cal!.semi = 20; v.cal!.ht = 200;
+    v.cal!.ht = 200;
+    v.applyCalib();
+    expect(s.calibs.pop()).toEqual({ centre: [1.9, 2.1], ht_kv: 200, scan_step: null });     // no semi-angle: size not touched
+    v.cal!.semi = 20;
     v.applyCalib();
     expect(s.calibs).toEqual([{ centre: [1.9, 2.1], ht_kv: 200, scan_step: null, k_per_px: 10, k_unit: "mrad" }]);
     s.h.calib({ op: "calib", rid: 1, calib: { ...B.calib, centre: [1.9, 2.1], k_per_px: 10, mrad_per_px: 10, ht_kv: 200 } });
     expect([v.kUnit, v.centre]).toEqual(["mrad", [1.9, 2.1]]);
     v.setTool("disk");
     expect(v.cal).toBeNull();
+  });
+
+  it("a pixel size in 1/nm survives a new voltage", () => {
+    const c = { ...CALIB, k_per_px: 0.1, k_unit: "1/nm" as const, ht_kv: 200, mrad_per_px: 0.2508, inv_nm_per_px: 0.1 };
+    const t = new CalibTool(c, { ok: true, centre: [3, 4], radius: 10 }, [64, 64]);
+    t.ht = 300;
+    expect(t.values()).not.toHaveProperty("k_per_px");
+    t.circle.r = 12;
+    expect(t.values()).toMatchObject({ k_unit: "mrad" });
   });
 
   it("the TOML to copy holds what is known", () => {

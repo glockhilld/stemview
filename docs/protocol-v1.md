@@ -131,7 +131,7 @@ Client messages are JSON text frames.
 | direction | op | content |
 |---|---|---|
 | client → | `hello` | `{"op": "hello", "protocol": 1, "accept": ["u2"]}`; optional, but a client that sends it learns about a mismatch early. `accept` (optional) lists the DP value types the client decodes besides `f4` |
-| ← server | `hello` | `{"op": "hello", "protocol": 1, "version": "0.4.0", "accept": ["u2"]}` (the accepted types it may send); on a protocol mismatch the server sends `error` instead and closes with code 4001 |
+| ← server | `hello` | `{"op": "hello", "protocol": 1, "version": "0.4.0", "accept": ["u2"], "calib": {...}}` (the accepted types it may send; the calibration as in the dataset meta, which a client may have changed since); on a protocol mismatch the server sends `error` instead and closes with code 4001 |
 | client → | `dp` | `{"op": "dp", "rid", "y0", "y1", "x0", "x1", "poses": null \| [k, ...], "inpaint": bool}` (grid rectangle, end-exclusive; clipped to the grid) |
 | ← server | `dp` | header `{"op": "dp", "rid", "y0", "y1", "x0", "x1", "n", "total", "max", "ms", "enc", "nnz"?, "dtype", "result"}`; payload `enc = "sparse"`: `nnz` u32 flat indices then `nnz` values; `"dense"`: `sy*sx` values. Values are `dtype` `"f4"` (float32) or, for a client that accepted it, `"u2"` (uint16): only when every value is a whole number in 0–65535 (DPs without inpainting), so decoding is exact either way. A missing `dtype` means `f4` |
 | client → | `virtual` | `{"op": "virtual", "rid", "det": {...}}` or `"dets": [{...}, ...]` (1–8 detectors, one image each) or `"com": {...}` (below), `"inpaint": bool`, `"preview"?`, `"keep"?`. A new request cancels the running one. `"keep": false`: no session layer is made of the images (default: one each) |
@@ -141,7 +141,7 @@ Client messages are JSON text frames.
 | ← server | `kept` | `{"op": "kept", "rid", "layers": [id, ...], "names": [...], "display": [...]}` |
 | client → | `drop` | `{"op": "drop", "rid", "layer": id}`: remove a session layer; answered by `{"op": "dropped", "rid", "layer"}` |
 | client → | `calib` | `{"op": "calib", "rid", "set": {...}}`: change calibration values (keys of the config's `[calib]`, `centre` as `[cy, cx]`; `null` = unknown again) for all clients until the server stops. Configs are not written |
-| ← server | `calib` | `{"op": "calib", "rid", "calib": {...}}`: the calibration as in the dataset meta (or an `error`) |
+| ← server | `calib` | `{"op": "calib", "rid", "calib": {...}}`: the calibration as in the dataset meta (or an `error`). Sent to every connection of the dataset, to the others with `rid` null |
 | client → | `cancel` | `{"op": "cancel"}` cancels the running virtual image |
 | ← server | `error` | `{"op": "error", "rid", "message"}` (`rid` null if the request could not be parsed) |
 
@@ -166,17 +166,18 @@ in a `virtual` request asks for maps made from the centre of mass (CoM) of every
 | `dcom` | divergence of the shifts | per scan step |
 
 * `region`: the pixels used, any detector; `null` = a disk of 1.3 × the radius of the bright-field disk (`X-Fit`), or
-  the whole detector when there is none. Single hot and dead pixels of the mean pattern are left out.
+  the whole detector when there is none. Single hot and dead pixels of the mean pattern are left out. A frame with less than
+  1 % of the usual intensity there counts as empty: NaN in every map.
 * `pose`: poses have their own centre and drift, so one is used, never their sum.
 * Shifts are measured from `calib.centre`. `descan`: a plane fitted to x and y (offset and movement of the beam over the
   scan) is subtracted; `icom` always does this.
 * Scan axes = R(`rotation_deg`) · F · detector axes: F negates y if `flip`, R turns from x towards y. `null` = the
-  calibration's value, and if that is unknown, detector axes. `"auto"`: the values of `fit`.
+  calibration's value, and if that is unknown, detector axes. `"auto"`: the values of `fit`, for the given `flip` if there is one; an `error` if there is no fit.
 * `highpass`: `icom` only, the period in scan px that is damped to a half (longer ones more); 0 = off.
 
 The header of every frame then has `"com"`: `{"maps", "region": name, "pose", "rotation_deg", "flip", "descan", "highpass",
 "bad": {"hot", "dead"}, "fit"}`. `fit` is the rotation that leaves the least curl: `{"ok": true, "rotation_deg", "flip",
-"quality", "candidates"}` (`flip: null`: both fit equally well; `rotation_deg` + 180 is always as good) or `{"ok": false,
+"quality", "candidates"}` (`flip: null`: both fit equally well, `rotation_deg` is then the one for `calib.flip`; `rotation_deg` + 180 is always as good) or `{"ok": false,
 "reason", "candidates"}`; `null` in coarse previews. The server keeps the sums of the last regions: another map or
 parameter of the same region does not read the data again.
 

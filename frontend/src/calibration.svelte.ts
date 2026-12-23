@@ -10,6 +10,7 @@ export class CalibTool {
   semi = $state(0);                                  // convergence semi-angle, mrad; 0 = leave the pixel size alone
   ht = $state(0);                                    // kV; 0 = unknown
   step = $state(0);                                  // scan step; 0 = unknown
+  private start: { semi: number; r: number };
   private drag: { dy: number; dx: number } | "edge" | null = null;
 
   /** Starts from the configured centre, else from the fitted disk. */
@@ -18,6 +19,7 @@ export class CalibTool {
     const [cy, cx] = known ? c.centre : fit.centre;
     this.circle = { cy, cx, r: fit?.ok ? fit.radius : Math.min(...sig) / 8 };
     this.semi = c.mrad_per_px ? +(c.mrad_per_px * this.circle.r).toPrecision(4) : 0;
+    this.start = { semi: this.semi, r: this.circle.r };
     this.ht = c.ht_kv ?? 0;
     this.step = c.scan_step;
   }
@@ -38,10 +40,11 @@ export class CalibTool {
 
   mradPerPx = $derived(this.semi > 0 ? this.semi / this.circle.r : 0);
 
+  /** What to set; the pixel size only if circle or semi-angle were changed (it may be known in 1/nm). */
   values(): CalibValues {
-    const { cy, cx } = this.circle, round = (v: number) => +v.toFixed(2);
+    const { cy, cx, r } = this.circle, sized = this.mradPerPx && (r !== this.start.r || this.semi !== this.start.semi), round = (v: number) => +v.toFixed(2);
     return { centre: [round(cy), round(cx)], ht_kv: this.ht > 0 ? this.ht : null, scan_step: this.step > 0 ? this.step : null,
-             ...(this.mradPerPx ? { k_per_px: +this.mradPerPx.toPrecision(5), k_unit: "mrad" as const } : {}) };
+             ...(sized ? { k_per_px: +this.mradPerPx.toPrecision(5), k_unit: "mrad" as const } : {}) };
   }
 }
 

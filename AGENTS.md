@@ -57,7 +57,7 @@ Rules that prevent wrong answers:
   detector axes, and their names say "rotation not calibrated". x points right, y down. NaN = empty frame, or in
   `direction` a shift below the noise.
 - **PNG is for looking, `.npy` for values.** PNGs are contrast-stretched (`render.lo`, `render.hi` in the JSON,
-  after `--scale`), small images are enlarged (`render.zoom`), NaN is magenta. Defaults: `dp` sqrt scale, gray;
+  after `--scale`; a list when several PNGs are written), small images are enlarged (`render.zoom`), NaN is magenta. Defaults: `dp` sqrt scale, gray;
   layers their own colormap. Options: `--scale linear|sqrt|log`, `--percentile LO HI`, `--cmap`, `--zoom N`.
 - **Several detectors**: one pass over the data (max 8). `.npy` → one `(K, ny, nx)` stack; `.png` → `OUT_0.png`, ...
 - **Several datasets in CONFIG** (a directory): add `--dataset ID`.

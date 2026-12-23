@@ -402,9 +402,10 @@ def url_id(name: str) -> str:
 
 
 def with_calib(text: str, values: dict) -> str:
-    """The text of a config with keys of its [calib] table set and every other line as it was. Refuses (ConfigError)
-    what a line-by-line edit cannot do safely."""
-    lines, want = text.splitlines(), tomllib.loads(text)
+    """The text of a config with keys of its [calib] table set and everything else, comments included, as it was. Refuses
+    (ConfigError) what a line-by-line edit cannot do safely."""
+    nl, want = "\r\n" if "\r\n" in text else "\n", tomllib.loads(text)
+    lines = text.removesuffix(nl).split(nl)
     want["calib"] = dict(want.get("calib") or {}, **values)
     head = next((i for i, line in enumerate(lines) if re.match(r"\s*\[\s*calib\s*\]", line)), None)
     if head is None:
@@ -412,12 +413,15 @@ def with_calib(text: str, values: dict) -> str:
         head = len(lines) - 1
     for k, v in values.items():
         end = next((i for i in range(head + 1, len(lines)) if re.match(r"\s*\[", lines[i])), len(lines))
-        at = next((i for i in range(head + 1, end) if re.match(rf"\s*{k}\s*=", lines[i])), None)
-        if at is None:
-            at = max(i for i in range(head, end) if lines[i].strip()) + 1
-            lines.insert(at, "")
-        lines[at] = f"{k} = {_toml_value(v)}"
-    out = "\n".join(lines) + "\n"
+        new = f"{k} = {_toml_value(v)}"
+        for at in range(head + 1, end):
+            if re.match(rf"\s*{k}\s*=", lines[at]):
+                old = re.fullmatch(rf"""(\s*){k}\s*=\s*("[^"]*"|'[^']*'|\[[^\]]*\]|[^#]*?)(\s*#.*)?""", lines[at])
+                lines[at] = f"{old[1]}{new}{old[3] or ''}" if old else new
+                break
+        else:                                                           # after the last value of the table
+            lines.insert(1 + max(i for i in range(head, end) if lines[i].strip() and not lines[i].lstrip().startswith("#")), new)
+    out = nl.join(lines) + nl
     try:
         same = json.dumps(tomllib.loads(out), sort_keys=True, default=str) == json.dumps(want, sort_keys=True, default=str)
     except tomllib.TOMLDecodeError:

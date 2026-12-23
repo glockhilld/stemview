@@ -4,7 +4,7 @@
     ov.pattern, ov.frames                   # summed pattern; (frames used, frames in the scan), None if configured
     ov.fit                                  # {"ok": True, "centre": [cy, cx], "radius": R, ...} or {"ok": False, "reason"}
     ov.detectors                            # presets [{"name", "det"}]: BF, ABF, ADF, HAADF from the disk, total
-    ov.bad                                  # (hot, dead): bool (sy, sx), single pixels that stand out
+    ov.bad                                  # (hot, dead): bool (sy, sx), single detector pixels that stand out
 
 The fit is a suggestion: it never changes the calibration, and it says why when it has nothing to offer.
 """
@@ -29,38 +29,43 @@ class Overview:
 
 
 def make_overview(ds) -> Overview:
+    masked = ds.mask | ds.stop
     if ds.pacbed is not None:
         pattern, frames = ds.pacbed, None
+        raw = None if ds.stack.dp_offsets.any() else pattern            # else no pixel of it is one pixel of the detector
     else:
         total = ds.shape[0] * ds.shape[1] * ds.n_poses
-        if sum(getattr(r, "nbytes", WHOLE_BYTES + 1) for r in ds.poses) <= WHOLE_BYTES:
-            pattern, n = ds.dp(0, ds.shape[0], 0, ds.shape[1])
-        else:
-            pattern, n = ds.stack.sampled_sum()
-        frames = (int(n), int(total))
-    centre = ds.calib.centre if ds.cfg.calib.centre is not None else None
-    masked = ds.mask | ds.stop
-    fit = fit_disk(pattern, centre, masked)
-    return Overview(pattern, frames, fit, disk_detectors(fit, ds.sig_shape),
-                    tuple(b & ~masked for b in bad_pixels(pattern)))
+        whole = sum(getattr(r, "nbytes", WHOLE_BYTES + 1) for r in ds.poses) <= WHOLE_BYTES
+        sums, n = ds.stack.pose_sums() if whole else ds.stack.sampled_sum()
+        pattern, frames = ds.stack.aligned_sum(sums).astype(np.float32), (int(n), int(total))
+        raw = sums.sum(0).reshape(ds.sig_shape)                         # defects sit on the detector, whatever the pose
+    fit = fit_disk(pattern, ds.given_centre, masked)
+    none = np.zeros(ds.sig_shape, bool)
+    return Overview(pattern, frames, fit, disk_detectors(fit, ds.sig_shape), (none, none) if raw is None else bad_pixels(raw, masked))
 
 
-def bad_pixels(pattern) -> tuple[np.ndarray, np.ndarray]:
-    """(hot, dead) pixels of a mean pattern: 5 x more / less than the second-highest / second-lowest neighbour (so that
-    a pair of them is found too, and a sharp Bragg spot, which is wider than a pixel, is not) and far outside the
-    counting noise. Lines and larger clusters are left to `correction.mask`."""
-    img = np.nan_to_num(np.asarray(pattern, np.float64), posinf=0, neginf=0)
-    ring = np.ones((3, 3), bool)
-    ring[1, 1] = False
-    near = [np.clip(ndimage.rank_filter(img, rank, footprint=ring, mode="mirror"), 0, None) for rank in (-2, 1)]
-    mean = ndimage.uniform_filter(np.clip(img, 0, None), 3)
-    some = mean > 0
-    if not some.any():
-        return np.zeros(img.shape, bool), np.zeros(img.shape, bool)
-    diff = (img - ndimage.median_filter(img, 3))[some]                  # variance = gain x mean: the size of one count
-    gain = max(float(np.median(diff ** 2 / mean[some])) / 0.455, float(img[img > 0].min()))
-    hot = img > 5 * near[0] + 10 * np.sqrt(gain * (near[0] + gain))
-    dead = (img < 0.2 * near[1]) & (near[1] - img > 6 * np.sqrt(gain * near[1]))
+def bad_pixels(pattern, masked=None) -> tuple[np.ndarray, np.ndarray]:
+    """(hot, dead) pixels of a mean pattern in detector coordinates: 5 x more / less than the second-highest / second-lowest
+    neighbour (so that a pair of them is found too) and far outside the counting noise. A diffraction spot, however sharp,
+    lights its direct neighbours as well and is not hot. Lines and larger clusters are left to `correction.mask`."""
+    raw = np.nan_to_num(np.asarray(pattern, np.float64), posinf=0, neginf=0)
+    good = np.ones(raw.shape, bool) if masked is None else ~masked
+    img = np.clip(raw, 0, None)                                         # (a subtracted background leaves values < 0)
+
+    def around(kind, rank):
+        return ndimage.rank_filter(img, rank, footprint=kind, mode="mirror")
+    ring, cross, far = np.ones((3, 3), bool), np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]], bool), np.ones((5, 5), bool)
+    ring[1, 1], far[1:4, 1:4] = False, False
+    high, low, beside, beyond = around(ring, -2), around(ring, 1), around(cross, 0), around(far, 8)
+    mean = ndimage.uniform_filter(img, 3)
+    some = good & (mean > 0)
+    if not (good & (img > 0)).any():
+        return np.zeros(raw.shape, bool), np.zeros(raw.shape, bool)
+    diff = (raw - ndimage.median_filter(raw, 3))[some]                  # variance = gain x mean: the size of one count
+    gain = max(float(np.median(diff ** 2 / mean[some])) / 0.455, float(img[good & (img > 0)].min()))
+    spot = beside > 3 * beyond + 6 * np.sqrt(gain * (beyond + gain))
+    hot = (img > 5 * high + 10 * np.sqrt(gain * (high + gain))) & ~spot & good
+    dead = (img < 0.2 * low) & (low - img > 6 * np.sqrt(gain * low)) & good
     return hot, dead
 
 

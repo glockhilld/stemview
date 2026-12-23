@@ -26,6 +26,6 @@
                onchange={(x) => { cal.ht = x; }} />
   <NumberField label="scan step" suffix={v.calib?.scan_unit} width="62px" min={0} value={cal.step} title="0 = unknown" onchange={(x) => { cal.step = x; }} />
   <span class="muted">{cal.mradPerPx ? `${+cal.mradPerPx.toPrecision(4)} mrad/px` : ""}</span>
-  <button type="button" class="primary" title="use these values until the server stops" onclick={() => v.applyCalib()}>apply</button>
+  <button type="button" class="primary" disabled={v.status.state !== "live"} title="use these values until the server stops" onclick={() => v.applyCalib()}>apply</button>
   <button type="button" title="copy the [calib] table with the values in use, for the dataset's config" onclick={copy}>{copied ? "copied" : "copy TOML"}</button>
 </Toolbar>

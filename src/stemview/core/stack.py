@@ -114,8 +114,14 @@ class Stack:
             out += self.to_frame0(acc.reshape(self.sig_shape), k); n += nk
         return out.astype(np.float32), n
 
+    def pose_sums(self):
+        """Per pose the sum of its frames on the grid, raw and in its own detector frame: ((P, n_sig) float64, n).
+        aligned_sum() of it is dp() of the whole grid."""
+        got = [r.sum_frames(*self.pose_rect(k, 0, self.shape[0], 0, self.shape[1])) for k, r in enumerate(self.readers)]
+        return np.stack([a for a, _ in got]), sum(m for _, m in got)
+
     def sampled_sum(self, most=1024, seconds=2.0):
-        """dp() over up to `most` evenly spaced grid positions instead of all: (float32 (sy, sx), n). Stops after
+        """pose_sums() over up to `most` evenly spaced grid positions instead of all. Stops after
         `seconds` (compressed data can be slow); the positions are taken in a fixed random order."""
         ny, nx = self.shape
         rows = int(np.clip(round(np.sqrt(most * ny / nx)), 1, ny))
@@ -130,16 +136,19 @@ class Stack:
                 acc[k] += a; n += m
             if time.perf_counter() - t0 > seconds:
                 break
-        return self.aligned_sum(acc).astype(np.float32), n
+        return acc, n
 
-    def pose_weights(self, weights, inpaint=True):
-        """Frame-0 detector weights (K, n_sig) -> per pose the float32 effective weights in that pose's frame."""
+    def pose_weights(self, weights, inpaint=True, drop=None):
+        """Frame-0 detector weights (K, n_sig) -> per pose the float32 effective weights in that pose's frame. `drop`: bool
+        (sy, sx), detector pixels that must not count at all, not even in inpainted neighbours."""
         w = np.asarray(weights).reshape(-1, *self.sig_shape)
         done, out = {}, []
         for k in range(self.n_poses):
             off = tuple(int(v) for v in self.dp_offsets[k])
             if off not in done:                                  # poses with equal offsets share their weights
                 eff = self.correction.effective_weights(self.to_pose(w, k), inpaint)
+                if drop is not None:
+                    eff[:, np.ravel(drop)] = 0
                 done[off] = np.ascontiguousarray(eff, np.float32)
             out.append(done[off])
         return out
@@ -149,21 +158,21 @@ class Stack:
         """Can preview() be computed (every reader takes a `step`)?"""
         return all(getattr(r, "can_step", False) for r in self.readers)
 
-    def preview(self, weights, inpaint=True, step=1, poses=None):
+    def preview(self, weights, inpaint=True, step=1, poses=None, drop=None):
         """virtual() at every `step`-th grid row and column only: (K, ceil(ny / step), ceil(nx / step)) float32."""
         if not self.can_step:
             raise ValueError("this dataset has no live previews (chunked or compressed data)")
-        wk = self.pose_weights(weights, inpaint)
+        wk = self.pose_weights(weights, inpaint, drop)
         ny, nx = self.shape
         img = np.zeros((len(wk[0]), -(-ny // step), -(-nx // step)), np.float32)
         for k in range(self.n_poses) if poses is None else poses:
             self.readers[k].virtual_rows(wk[k], *self.pose_rect(k, 0, ny, 0, nx), img, step=step)
         return img
 
-    def virtual(self, weights, inpaint=True, block=16, cancel=None, progress=None, poses=None):
+    def virtual(self, weights, inpaint=True, block=16, cancel=None, progress=None, poses=None, drop=None):
         """K virtual images (K, ny, nx) float32 of frame-0 weights (K, n_sig), computed in blocks of grid rows.
         After every block: cancel() -> True aborts (returns None), then progress(img, done_rows)."""
-        wk = self.pose_weights(weights, inpaint)
+        wk = self.pose_weights(weights, inpaint, drop)
         K = len(wk[0]); ny, nx = self.shape
         img = np.zeros((K, ny, nx), np.float32)
         for g0 in range(0, ny, block):

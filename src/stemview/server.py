@@ -174,6 +174,8 @@ class OverlayHandler(Base):
 
 
 class WS(HostCheck, tornado.websocket.WebSocketHandler):
+    everyone: set = set()                         # open connections, of all datasets
+
     def initialize(self, datasets, cache=None):
         self.datasets = datasets
         self.cache = cache                    # VirtualCache or None
@@ -187,6 +189,7 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
         self.step = max(1, round(math.sqrt(self.dsobj.shape[0] * self.dsobj.shape[1]) / 128))    # of the next preview
         self.last = None                          # (rid, info, images) of the last finished virtual request, for keep
         self.accept: frozenset = frozenset()      # DP value types besides f4 the client accepts (hello)
+        self.everyone.add(self)
 
     def get_compression_options(self):
         return WS_COMPRESSION                     # negotiated with clients that offer permessage-deflate
@@ -203,6 +206,7 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
     def on_close(self):
         self.virt_gen = getattr(self, "virt_gen", 0) + 1       # nobody waits for the running image any more
         self.last = None
+        self.everyone.discard(self)
 
     async def on_message(self, msg):
         req = None
@@ -235,7 +239,9 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
                 if not isinstance(req.get("set"), dict):
                     raise ValueError("calib needs 'set': the values to change")
                 self.dsobj.calibrate(**req["set"])
-                self.safe_write(pack(dict(op="calib", rid=req.get("rid"), calib=self.dsobj.meta()["calib"])))
+                for ws in [w for w in self.everyone if w.dsobj is self.dsobj]:       # other windows show it as well
+                    ws.safe_write(pack(dict(op="calib", rid=req.get("rid") if ws is self else None,
+                                            calib=self.dsobj.meta()["calib"])))
         except Exception as e:            # report to the client instead of dropping the socket
             log.exception("request failed")
             self.error(req, e)
@@ -261,7 +267,8 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
             return
         acc = req.get("accept")
         self.accept = frozenset(a for a in acc if a in DP_DTYPES) if isinstance(acc, list) else frozenset()
-        self.safe_write(pack(dict(op="hello", protocol=PROTOCOL, version=__version__, accept=sorted(self.accept))))
+        self.safe_write(pack(dict(op="hello", protocol=PROTOCOL, version=__version__, accept=sorted(self.accept),
+                                  calib=self.dsobj.meta()["calib"])))
 
     async def handle_dp(self, req):
         ds = self.dsobj
@@ -323,6 +330,8 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
                                    progress=progress and (lambda part, done: progress(lambda: part.maps(com), done)))
                 if c is None:
                     return None, None, False
+                if step is None:
+                    c.check(com)
                 img, info = c.maps(com)
                 return img, info if step is None else dict(info, step=c.step), cached
         else:
@@ -350,14 +359,16 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
                 if cancelled():
                     return None
                 t = time.perf_counter()
-                img, info, _ = compute(step=step)
+                img, info, known = compute(step=step)
                 ms = (time.perf_counter() - t) * 1e3
                 hdr = dict(frame(img, info, len(img[0])), done=ny, final=True, preview=True, seconds=round(ms / 1e3, 4))
-                return ms, pack(jsonable(hdr), img.astype("<f4").tobytes())
+                return None if known else ms, pack(jsonable(hdr), img.astype("<f4").tobytes())
             res = await self.loop.run_in_executor(VIRT_POOL, coarse)
             if res is None or cancelled():
                 return
-            if res[0] > PREVIEW_MS and step < min(ny, nx) / PREVIEW_LINES:
+            if res[0] is None:                            # made from sums in memory: says nothing about the data
+                pass
+            elif res[0] > PREVIEW_MS and step < min(ny, nx) / PREVIEW_LINES:
                 self.step = step * 2
             elif res[0] < PREVIEW_MS / 5 and step > 1:    # half the step costs four times as much
                 self.step = step // 2

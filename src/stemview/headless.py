@@ -174,7 +174,27 @@ def layer(ds: Dataset, lid: str):
     return a, jsonable(dict(dataset=ds.id, kind="layer", layer=ds.layers[lid].info(lid), stats=stats(a)))
 
 
-def calibrate(ds: Dataset, semi_angle: float | None = None, write: bool = False, cache=None, **values):
+def config_path(ds: Dataset) -> Path:
+    """The config file of a dataset; ConfigError if it was opened from a data file."""
+    path = Path(ds.cfg.origin)
+    if path.suffix.lower() != ".toml" or toml_kind(path) != "config":           # (never parse a data file as text)
+        raise ConfigError(f"{ds.cfg.origin} is not a config: write one with `stemview init` first")
+    return path
+
+
+def write_calib(ds: Dataset, values: dict) -> str | None:
+    """Puts calibration values into the [calib] table of the dataset's config; its path, None if there are none."""
+    path = config_path(ds)
+    if not values:
+        return None
+    try:
+        path.write_bytes(with_calib(path.read_bytes().decode(), values).encode())       # line endings stay
+    except OSError as e:
+        raise ConfigError(f"{path}: {e}") from None
+    return str(path)
+
+
+def calibrate(ds: Dataset, semi_angle: float | None = None, cache=None, **values):
     """The mean pattern and what it says about the detector: ((sy, sx) float32, info). `info["fit"]` is the
     bright-field disk (centre, radius in px) or the reason why there is none, `info["detectors"]` the presets made
     from it, `info["frames"]` [used, in the scan] (null: the pattern comes from the config), `info["bad"]` the single
@@ -182,7 +202,7 @@ def calibrate(ds: Dataset, semi_angle: float | None = None, write: bool = False,
 
     `info["set"]` are the calibration values that follow: the fitted centre if none is configured, k_per_px from the
     convergence `semi_angle` (mrad), and `values` (keys of [calib]; rotation_deg="auto": from the CoM). They hold for
-    `ds`; `write` puts them into its config file."""
+    `ds`; write_calib() puts them into its config file."""
     t0 = time.perf_counter()
     ov, new = ds.overview(), {k: v for k, v in values.items() if v is not None}
     if ov.fit["ok"] and ds.calib_source["centre"] is None:
@@ -194,29 +214,16 @@ def calibrate(ds: Dataset, semi_angle: float | None = None, write: bool = False,
         new.update(k_per_px=float(f"{semi_angle / ov.fit['radius']:.5g}"), k_unit="mrad")
     fit = None
     if new.get("rotation_deg") == "auto":
-        fit = ds.com(com_request({}, ds), cache=cache)[0].fit
+        fit = ds.com(com_request({}, ds), cache=cache)[0].rotation(new.get("flip"))
         if not fit["ok"]:
             raise ConfigError(f"{ds.id}: rotation: {fit['reason']}")
-        flip = new.get("flip", fit["flip"])
-        new["rotation_deg"] = next(c["rotation_deg"] for c in fit["candidates"] if c["flip"] == bool(flip))
-        if flip is not None:
-            new["flip"] = flip
+        new.update({k: fit[k] for k in ("rotation_deg", "flip") if fit[k] is not None})
     ds.calibrate(**new)
-    written = None
-    if write and new:
-        path = Path(ds.cfg.origin)
-        if toml_kind(path) != "config":
-            raise ConfigError(f"{ds.cfg.origin} is not a config: write one with `stemview init` first")
-        try:
-            path.write_text(with_calib(path.read_text(), new))
-        except OSError as e:
-            raise ConfigError(f"{path}: {e}") from None
-        written = str(path)
     return ov.pattern, jsonable(dict(dataset=ds.id, kind="calibrate", frames=ov.frames, fit=ov.fit,
                                      detectors=ov.detectors, calib=ds.meta()["calib"],
                                      centre_configured=ds.cfg.calib.centre is not None,
                                      bad={k: np.argwhere(b)[:100] for k, b in zip(("hot", "dead"), ov.bad)},
-                                     set=new, rotation_fit=fit, written=written, stats=stats(ov.pattern),
+                                     set=new, rotation_fit=fit, stats=stats(ov.pattern),
                                      seconds=round(time.perf_counter() - t0, 3)))
 
 
@@ -259,18 +266,20 @@ def com(ds: Dataset, maps=("x", "y"), region=None, inpaint: bool = True, cache=N
     except ValueError as e:
         raise ConfigError(f"{ds.id}: {e}") from None
     c, cached = ds.com(r, inpaint, cache)
-    if r.rotation_deg == "auto" and not c.fit["ok"]:
-        raise ConfigError(f"{ds.id}: rotation: {c.fit['reason']}")
+    try:
+        c.check(r)
+    except ValueError as e:
+        raise ConfigError(f"{ds.id}: {e}") from None
     img, info = c.maps(r)
     return img, jsonable(dict(info, dataset=ds.id, kind="com", inpaint=bool(inpaint and ds.correction.has_inpaint),
                               cached=cached, seconds=round(time.perf_counter() - t0, 3), stats=[stats(a) for a in img]))
 
 
 # --------------------------------------------------------------------------- files
-def save(path, a, meta: dict | None = None, each: list[dict] | None = None, **render) -> tuple[list[str], dict | None]:
+def save(path, a, meta: dict | None = None, each: list[dict] | None = None, **render) -> tuple[list[str], list | dict | None]:
     """Write a 2D image (or a (K, ny, nx) stack) to `path`: .npy = the float32 values (a stack stays one file),
     .png = a picture (render.to_rgb options, `each`: defaults per image; a stack of K > 1 becomes path_0.png, ...).
-    Returns (files written, the rendering of the last PNG or None)."""
+    Returns (files written, the rendering of the PNG, or of each if there are several, or None)."""
     path = Path(path).expanduser()
     a = np.asarray(a, np.float32)
     try:
@@ -280,12 +289,12 @@ def save(path, a, meta: dict | None = None, each: list[dict] | None = None, **re
         if path.suffix != ".png":
             raise ConfigError(f"output {path}: use .npy (values) or .png (picture)")
         imgs = a if a.ndim == 3 else a[None]
-        files, how = [], None
+        files, done = [], []
         for i, im in enumerate(imgs):
             p = path if len(imgs) == 1 else path.with_name(f"{path.stem}_{i}.png")
             rgb, how = to_rgb(im, **dict(each[i] if each else {}, **render))
             write_png(p, rgb, None if meta is None else jsonable(dict(meta, render=how, index=i)))
-            files.append(str(p))
-        return files, how
+            files.append(str(p)); done.append(how)
+        return files, done if len(done) > 1 else done[0]
     except (OSError, ValueError) as e:
         raise ConfigError(f"output {path}: {e}") from None

@@ -210,7 +210,7 @@ def cmd_status(a) -> int:
 # ------------------------------------------------------------------ headless commands (JSON on stdout)
 
 def _emit(obj) -> None:
-    print(json.dumps(obj, allow_nan=False, ensure_ascii=False))
+    print(json.dumps(obj, allow_nan=False))                  # ASCII: a pipe may have any encoding
 
 
 def cmd_info(a) -> int:
@@ -245,9 +245,9 @@ def _open(a):
     return headless.open_dataset(a.config, a.dataset, source_options(a.source))
 
 
-def _finish(a, img, info, each=None, **defaults) -> int:
+def _finish(a, img, info, each=None, then=None, **defaults) -> int:
     """Save `img` to --output (if given) and print `info`; rendering options the user left out come from
-    `defaults`, or from `each`, one dict per image."""
+    `defaults`, or from `each`, one dict per image. then(info) runs once the output is written."""
     from . import headless
 
     info = dict(ok=True, **info)
@@ -258,6 +258,8 @@ def _finish(a, img, info, each=None, **defaults) -> int:
         info["files"], how = headless.save(a.output, img, meta, each, **render)
         if how is not None:
             info["render"] = how
+    if then is not None:
+        then(info)
     _emit(info)
     return 0
 
@@ -315,9 +317,13 @@ def cmd_calibrate(a) -> int:
     from . import headless
     from .core import VirtualCache
 
-    img, info = headless.calibrate(_open(a), a.semi_angle, a.write, VirtualCache(), centre=a.centre, ht_kv=a.ht,
+    ds = _open(a)
+    if a.write:
+        headless.config_path(ds)                             # before any work: is there a config to write to?
+    img, info = headless.calibrate(ds, a.semi_angle, VirtualCache(), centre=a.centre, ht_kv=a.ht,
                                    scan_step=a.scan_step, rotation_deg=a.rotation, flip=a.flip)
-    return _finish(a, img, info, scale="log")
+    return _finish(a, img, info, scale="log",
+                   then=lambda out: out.update(written=headless.write_calib(ds, info["set"]) if a.write else None))
 
 
 def _source_arg(p):
