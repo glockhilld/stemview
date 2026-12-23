@@ -44,7 +44,9 @@ describe("the whole view", () => {
     expect(parseHash(formatHash(v))).toEqual(v);
     expect(formatHash({ map: ["gray", 1 / 3, 1e-9] })).toContain("0.333333");
     expect(parseHash("#src=/etc&det={&com=[]&map=[1,2,3]&dp=[\"log\",\"x\",null,1]")).toEqual({});
-    expect(parseHash('#det={"kind":"what"}&com={"maps":[]}&map=null&dp=3')).toEqual({});
+    expect(parseHash('#det={"kind":"what"}&com={"maps":["q"]}&map=null&dp=3')).toEqual({});
+    for (const d of ['{"kind":"combine"}', '{"kind":"combine","parts":[]}', '{"kind":"ring"}', '{"kind":"spots","r":2,"points":3}', "null",
+      '{"kind":"combine","parts":[{"weight":1,"det":{"kind":"combine","parts":[]}}]}']) expect(parseHash("#det=" + encodeURIComponent(d))).toEqual({});
   });
 });
 

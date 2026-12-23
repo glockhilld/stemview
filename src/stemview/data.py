@@ -34,7 +34,7 @@ from .readers.raw_csr import RawCSRReader
 
 __all__ = ["Dataset", "Layer", "open_csr"]
 log = logging.getLogger("stemview")
-CACHE_VERSION = 2                  # bump when a cached virtual image could differ (2: dense data in float64)
+CACHE_VERSION = 3                  # bump when a cached virtual image could differ (3: NaN under a weight of 0)
 
 
 def open_csr(toml_path):

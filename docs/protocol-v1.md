@@ -167,7 +167,7 @@ in a `virtual` request asks for maps made from the centre of mass (CoM) of every
 | `icom` | the potential whose gradient is closest to the shifts, mean 0 | rad (the phase of a thin specimen) with `inv_nm_per_px` and a scan step in a known unit, else a product of units |
 | `dcom` | divergence of the shifts | per scan step |
 
-* `region`: the pixels used, any detector; `null` = a disk of 1.3 × the radius of the bright-field disk (`X-Fit`), or
+* `region`: the pixels used, any detector but `combine`; `null` = a disk of 1.3 × the radius of the bright-field disk (`X-Fit`), or
   the whole detector when there is none. Single hot and dead pixels of the mean pattern are left out. A frame with less than
   1 % of the usual intensity there counts as empty: NaN in every map.
 * `pose`: poses have their own centre and drift, so one is used, never their sum.

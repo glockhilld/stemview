@@ -29,6 +29,7 @@ import numpy as np
 from ..core.kernels import KERNEL_LOCK, csr_combine, csr_virtual_1, csr_virtual_k, scan_frames
 
 _WARM = set()                           # kernel signatures compiled by warmup()
+CONVERT = 1 << 24                       # events converted at once for combine_frames
 
 
 def _kernel_dtype(dt: np.dtype, what, src) -> np.dtype:
@@ -125,12 +126,20 @@ class RawCSRReader:
     def combine_frames(self, pick, y0, x0, op="sum"):
         frames = scan_frames(self.nav_shape, y0, y0 + pick.shape[0], x0, x0 + pick.shape[1])[pick]
         frames = frames[frames >= 0]
-        acc = np.zeros((min(numba.get_num_threads(), max(len(frames), 1)), self.n_sig))
-        if len(frames):
-            idx, val, base = self._events(frames)
+        total, a, ends = np.zeros(self.n_sig), 0, self.ptr[frames + 1]
+        while a < len(frames):                  # data to convert: at most CONVERT events at a time
+            b = max(a + 1, int(np.searchsorted(ends, self.ptr[frames[a]] + CONVERT, "right"))) if self._convert else len(frames)
+            part = frames[a:b]
+            idx, val, base = self._events(part)
+            events = int((ends[a:b] - self.ptr[part]).sum())        # few of them: no detector image per thread
+            acc = np.zeros((int(np.clip(events // self.n_sig, 1, min(numba.get_num_threads(), len(part)))), self.n_sig))
             with KERNEL_LOCK:
-                csr_combine(self.ptr, idx, val, base, self.n_sig, frames, op == "max", acc)
-        return acc.sum(0) if op == "sum" else acc.max(0), len(frames)
+                outside = csr_combine(self.ptr, idx, val, base, self.n_sig, part, op == "max", acc)
+            if outside:
+                raise ValueError(f"{self._src}: {outside} events of the selected frames lie outside the {self.sig_shape} detector")
+            total = total + acc.sum(0) if op == "sum" else np.maximum(total, acc.max(0))
+            a = b
+        return total, len(frames)
 
     def _events(self, frames):
         """(indices, values, number of the first event) that the kernels need for these frames."""

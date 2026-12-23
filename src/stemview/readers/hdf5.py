@@ -277,8 +277,10 @@ class HDF5Reader:
             here = pick[ya - y0:yb - y0, xa - x0:xb - x0]
             if not here.any():
                 continue
+            ys, xs = np.flatnonzero(here.any(1)), np.flatnonzero(here.any(0))           # read no more than their box
+            (a, b), (c, d) = (ys[0], ys[-1] + 1), (xs[0], xs[-1] + 1)
             order = tuple(self.axes.index(t) for t in CANONICAL)
-            f = self._read(ya, yb, xa, xb).transpose(order)[here].reshape(-1, self.n_sig)
+            f = self._read(ya + a, ya + b, xa + c, xa + d).transpose(order)[here[a:b, c:d]].reshape(-1, self.n_sig)
             v = f.sum(0, dtype=np.float64) if op == "sum" else np.fmax.reduce(f, 0).astype(np.float64)
             out, n = (v if not n else out + v if op == "sum" else np.fmax(out, v)), n + len(f)
         return out, n
@@ -301,12 +303,15 @@ class HDF5Reader:
             block = self._read(ya, yb, xa, xb)
             m = (yb - ya) * (xb - xa)
             if sig_last:            # (nav, nav, sig, sig): frames are rows
-                res = w @ block.reshape(m, self.n_sig).astype(np.float32, copy=False).T
+                f = block.reshape(m, self.n_sig).astype(np.float32, copy=False).T
             elif sig_first:         # (sig, sig, nav, nav): frames are columns
-                res = w @ block.reshape(self.n_sig, m).astype(np.float32, copy=False)
+                f = block.reshape(self.n_sig, m).astype(np.float32, copy=False)
             else:                   # interleaved: one transposing copy to (nav, nav, sig, sig)
                 f = np.ascontiguousarray(block.transpose(self._nav_axes + self._sig_axes), dtype=np.float32)
-                res = w @ f.reshape(m, self.n_sig).T
+                f = f.reshape(m, self.n_sig).T
+            res = w @ f
+            for i in np.flatnonzero(np.isnan(res).any(1)):          # NaN pixels without weight do not count
+                res[i] = w[i, w[i] != 0] @ f[w[i] != 0]
             if self._nav_swapped:
                 res = res.reshape(k, xb - xa, yb - ya).transpose(0, 2, 1)
             else:

@@ -4,6 +4,7 @@
   import type { Curve } from "../profile";
   import { niceLength } from "../profile";
   import { fmt } from "../units";
+  import { onTheme } from "./theme";
 
   interface Props {
     curves: { curve: Curve; color?: string; label?: string }[];     // drawn in order, the first one last (on top)
@@ -25,6 +26,8 @@
   let width = $state(240);
   let hover = $state<number | null>(null);
   let drag: number | null = null;
+  let theme = $state(0);                 // the colours come from CSS variables: draw again when they change
+  $effect(() => onTheme(() => { theme++; }));
   const PAD = { l: 4, r: 4, t: 4, b: 14 };
 
   const log = $derived(wantLog && curves.every(({ curve: c }) => !c.y.some((v) => v < 0)));
@@ -51,6 +54,7 @@
   const toX = (px: number) => dom.x0 + ((px - PAD.l) / (width - PAD.l - PAD.r)) * (dom.x1 - dom.x0);
 
   $effect(() => {
+    void theme;
     const c = cv.getContext("2d"), d = window.devicePixelRatio || 1;
     cv.width = Math.round(width * d); cv.height = Math.round(height * d);
     if (!c) return;

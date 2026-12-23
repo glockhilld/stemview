@@ -186,8 +186,9 @@ def dense_max(buf, first, stride, frames, swap, acc):
 @numba.njit(parallel=True, nogil=True, cache=True)
 def csr_combine(ptr, idx, val, base, n_sig, frames, largest, acc):
     """Adds the frames to the rows of `acc` (T, n_sig), float64, or (`largest`) raises them to the frames' values; a pixel
-    may be listed several times in a frame. Events outside [0, n_sig) are skipped."""
-    n, nt = len(frames), len(acc)
+    may be listed several times in a frame, and is 0 where it is not listed (so a maximum is at least 0). Returns the
+    number of events outside [0, n_sig), which are skipped."""
+    n, nt, outside = len(frames), len(acc), 0
     for t in numba.prange(nt):
         out, one = acc[t], np.zeros(n_sig if largest else 0, np.float64)
         for i in range(t * n // nt, (t + 1) * n // nt):
@@ -199,6 +200,8 @@ def csr_combine(ptr, idx, val, base, n_sig, frames, largest, acc):
                         one[p] += val[q]
                     else:
                         out[p] += val[q]
+                else:
+                    outside += 1
             if largest:
                 for q in range(a, b):
                     p = idx[q]
@@ -206,3 +209,4 @@ def csr_combine(ptr, idx, val, base, n_sig, frames, largest, acc):
                         if one[p] > out[p]:
                             out[p] = one[p]
                         one[p] = 0
+    return outside

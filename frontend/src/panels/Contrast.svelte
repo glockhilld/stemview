@@ -18,7 +18,8 @@
   const curves = $derived([{ curve: histogramCurve(hist) }]);
   // values of a counting image are binned on a log scale: so are the marks
   const to = (v: number) => (hist.log ? Math.log10(Math.max(v, hist.lo || 1e-30)) : v);
-  const from = (x: number) => (hist.log ? 10 ** x : x);
+  const ends = $derived(curves[0].curve.x);
+  const from = (x: number) => x <= ends[0] ? (hist.log && hist.zeros ? 0 : hist.lo) : x >= ends[ends.length - 1] ? hist.hi : hist.log ? 10 ** x : x;
 </script>
 
 <div title={`drag the limits${onauto ? "; double click: automatic" : ""}`}>

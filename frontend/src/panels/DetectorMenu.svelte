@@ -7,16 +7,17 @@
   import type { Viewer } from "../state.svelte";
 
   let { v }: { v: Viewer } = $props();
-  const seg = $derived(v.segment ?? { a0: 0, a1: 360 });
+  const ring = $derived(v.det?.kind === "ring" ? v.det : null);
+  const seg = $derived({ a0: ring?.a0 ?? 0, a1: ring?.a1 ?? 360 });
 </script>
 
 <Popover ariaLabel="combine detectors" title="part of a ring; add or subtract shapes" heading="detector" class="ghost icon" chevron={false}>
   {#snippet trigger()}<Icon name="sliders" />{/snippet}
-  {#if v.det?.kind === "ring"}
+  {#if ring}
     <div class="row" title="only this part of the ring; angles from kx (right) towards ky (down)">
       <NumberField label="ring from" suffix="°" width="60px" value={seg.a0} onchange={(a) => v.setSegment({ a0: a, a1: seg.a1 })} />
       <NumberField label="to" suffix="°" width="60px" value={seg.a1} onchange={(a) => v.setSegment({ a0: seg.a0, a1: a })} />
-      {#if v.segment}<button type="button" class="ghost" onclick={() => v.setSegment(null)}>full</button>{/if}
+      {#if ring.a1 != null}<button type="button" class="ghost" onclick={() => v.setSegment(null)}>full</button>{/if}
     </div>
   {/if}
   {#each v.parts as p, i (i)}

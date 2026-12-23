@@ -1,6 +1,8 @@
-<!-- Labelled number input committing on change (Enter / blur / spinner). Invalid or empty input
-     reverts to `value`. `value` bindable. -->
+<!-- Labelled number input committing on change (Enter / blur / spinner). It always shows `value`: invalid input, and what
+     onchange did not take over as typed, goes back to it. -->
 <script lang="ts">
+  import { tick } from "svelte";
+
   interface Props {
     value: number | null;
     label?: string;                      // visible caption before the input
@@ -14,14 +16,14 @@
     disabled?: boolean;
     onchange?: (v: number) => void;
   }
-  let { value = $bindable(), label, ariaLabel, suffix, title, min, max, step = "any", width, disabled = false,
+  let { value, label, ariaLabel, suffix, title, min, max, step = "any", width, disabled = false,
         onchange }: Props = $props();
 
-  function changed(e: Event) {
+  async function changed(e: Event) {
     const el = e.currentTarget as HTMLInputElement, v = el.valueAsNumber;
-    if (el.value.trim() === "" || !Number.isFinite(v)) { el.value = value == null ? "" : String(value); return; }
-    value = v;
-    onchange?.(v);
+    if (el.value.trim() !== "" && Number.isFinite(v)) onchange?.(v);
+    await tick();
+    el.value = value == null ? "" : String(value);
   }
 </script>
 

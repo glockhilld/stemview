@@ -64,12 +64,16 @@ export interface ViewHandle {
 export type ViewId = "map" | "dp";
 export type Mode = "point" | "roi" | "range";      // range: every position whose value on the map lies between two limits
 /** The positions picked by value: their pattern is asked for like that of an ROI. */
-export interface Picked { lo: number; hi: number; layer: string; on: Uint8Array; n: number; rect: Rect | null; mask: string }
+export interface Picked { lo: number; hi: number; layer: string; of: string; on: Uint8Array; n: number; rect: Rect | null; mask: string }
 export type Tool = string;                         // "none" | "ring" | "disk" | "rect" | "preset:<i>"
 export interface MapImage extends ImageData2D { range: [number, number]; hist?: Histogram }
 export interface LayerDisp { cmap: string; vmin: number; vmax: number }
 /** The DP on screen: a frame (hdr) or the PACBED (hdr null). */
-export interface ShownDp { image: ImageData2D; hist: Histogram; hdr: DpHeader | null }
+export interface ShownDp {
+  image: ImageData2D; hist: Histogram; hdr: DpHeader | null;
+  query?: DpQuery;                                 // what was asked for: poses, inpainting, sum or maximum
+  pick?: Picked | null;                            // the positions, if they were picked by value
+}
 /** What is computed from the detector's pixels: their sum, or a map of the pattern's centre of mass in them. */
 export type Quantity = "sum" | ComMap;
 interface Live {
@@ -84,6 +88,8 @@ const COUNTS: MapDisplay = { cmap: "gray", symmetric: false, unit: "counts", ran
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const pix = (p: { x: number; y: number }): Pix => ({ y: Math.floor(p.y), x: Math.floor(p.x) });
+/** Numbers as a URL keeps them, to compare detectors. */
+const figures = (_: string, v: unknown) => (typeof v === "number" ? +v.toPrecision(6) : v);
 const area = (r: Rect) => (r.y1 - r.y0) * (r.x1 - r.x0);
 const sameRect = (a: Rect | null, b: Rect | null) =>
   !!a && !!b && a.y0 === b.y0 && a.y1 === b.y1 && a.x0 === b.x0 && a.x1 === b.x1;
@@ -238,7 +244,10 @@ export class Viewer {
   preset = $derived<DetectorPreset | null>(this.tool.startsWith("preset:") ? this.presets[+this.tool.slice(7)] ?? null : null);
 
   /** Static primitives + those of the shown DP's result. */
-  prims = $derived<Prim[]>(this.dp?.hdr?.result?.prims?.length ? [...this.staticPrims, ...this.dp.hdr.result.prims] : this.staticPrims);
+  prims = $derived.by((): Prim[] => {
+    const own = this.m.view === "diff" ? null : this.m.shown?.hdr?.result?.prims;
+    return own?.length ? [...this.staticPrims, ...own] : this.staticPrims;
+  });
   tables = $derived<Table[]>(this.info?.hdr?.result?.tables ?? []);
 
   mapDisplay = $derived.by((): Display => {
@@ -323,10 +332,10 @@ export class Viewer {
       ? `bright-field disk: r ${fit.radius.toFixed(1)} px at (${fit.centre.map((c) => c.toFixed(1)).join(", ")})`
       : `no bright-field disk: ${fit.reason}` };
     const g = this.ds?.grid ?? [0, 0, 0, 0], a = area(hdr);
-    const picked = this.mode === "range" && this.pick;
-    const where = picked ? `${picked.n} position${picked.n === 1 ? "" : "s"} with ${this.mapName.split(", ")[0]} ${fmt(picked.lo)} to ${fmt(picked.hi)}` : a === 1 ? `grid (y ${hdr.y0}, x ${hdr.x0}) · pose0 scan (${hdr.y0 + g[0]}, ${hdr.x0 + g[2]})`
+    const picked = dp.pick, max = dp.query?.reduce === "max";
+    const where = picked ? `${picked.n} position${picked.n === 1 ? "" : "s"} with ${picked.of} ${fmt(picked.lo)} to ${fmt(picked.hi)}` : a === 1 ? `grid (y ${hdr.y0}, x ${hdr.x0}) · pose0 scan (${hdr.y0 + g[0]}, ${hdr.x0 + g[2]})`
       : a === (this.ds?.shape[0] ?? 0) * (this.ds?.shape[1] ?? 0) ? "whole scan" : `ROI y ${hdr.y0}–${hdr.y1 - 1}, x ${hdr.x0}–${hdr.x1 - 1} (${a} px)`;
-    const detail = `${this.dpSource === "max" ? "maximum of " : ""}${hdr.n} frames · ${this.dpSource === "max" ? "" : `${Math.round(hdr.total)} counts · `}${hdr.ms} ms`;
+    const detail = `${max ? "maximum of " : ""}${hdr.n} frames · ${max ? "" : `${Math.round(hdr.total)} counts · `}${hdr.ms} ms`;
     const merged = /^p\d/.test(this.dpSource) && (this.ds?.n_poses ?? 1) > 1 && !!hdr.result;
     return { where, detail, merged };
   });
@@ -345,7 +354,11 @@ export class Viewer {
       return;
     }
     this.datasets = list;
-    const want = this.deps.readHash();
+    let want = this.deps.readHash();
+    if (want.ds && !list.some((d) => d.id === want.ds)) {            // its detector and limits mean nothing elsewhere
+      const { ds: _, det: _d, com: _c, map: _m, dp: _p, src: _s, ...rest } = want;
+      want = rest;
+    }
     if (want.k) this.kPref = want.k;
     const id = list.some((d) => d.id === want.ds) ? want.ds! : list[0]?.id;
     if (!id) { this.failed = "the server has no datasets"; return; }
@@ -434,7 +447,8 @@ export class Viewer {
         this.mask = d.mask;
         this.pacbed = { image: { data: d.pacbed, width: ds.sig[1], height: ds.sig[0] }, hist: d.hist, hdr: null };
         this.auto = { frames: d.frames, fit: d.fit, detectors: d.detectors };
-        if (!this.sel || !this.dp?.hdr || this.dpSource === "pacbed") this.showPacbed();
+        if (this.dpSource === "pacbed" || !(this.sel || this.pick?.rect) || (this.dpSource !== "max" && !this.dp?.hdr)) this.showPacbed();
+        if (this.det && !this.parts.length) this.tool = this.presetOf(this.det) ?? this.tool;       // restored from a URL
         this.firstMap();
       },
       (e) => { if (gen === this.gen && !isAbort(e)) this.fail("detector", e); });
@@ -469,13 +483,20 @@ export class Viewer {
       det = det.parts.at(-1)!.det;
     }
     if (det) {
-      this.tool = det.kind === "spots" ? "none" : det.kind;
+      this.tool = (!this.parts.length && this.presetOf(det)) || (det.kind === "spots" ? "none" : det.kind);
       this.det = withDetectorDefaults(det, this.centre);
       if (det.kind === "ring" && det.a1 != null) this.segment = { a0: det.a0 ?? 0, a1: det.a1 };
     }
     if (!q && !det) return;
     this.compute();
     if (want.layer && this.virt) this.virt = { ...this.virt, shown: true };
+  }
+
+  /** The ready-made detector that is exactly this one, as a tool. */
+  private presetOf(det: Detector): Tool | null {
+    const same = (d: Detector) => JSON.stringify(withDetectorDefaults(d, this.centre), figures) === JSON.stringify(det, figures);
+    const i = this.presets.findIndex((p) => same(p.det));
+    return i < 0 ? null : `preset:${i}`;
   }
 
   /** A dataset without maps gets one: the bright-field image, or the total intensity. */
@@ -494,7 +515,7 @@ export class Viewer {
     if (s.state !== "live") {
       this.keeping = null;
       if (this.live) this.live = { ...this.live, rid: null };
-    } else if (this.live?.rid === null && !this.virt) this.compute(this.liveOf);
+    } else if (this.live?.rid === null && !this.virt) this.recompute(this.liveOf);
   }
 
   private fail(what: string, e: unknown) {
@@ -618,7 +639,7 @@ export class Viewer {
     if (m !== "roi") this.roiDrag = null;
     if (m !== "point" && this.m.profile === "map") this.m.profile = "off";
     if (m === "range") { this.unlock(); this.sel = null; this.repick(); }
-    else if (was === "range") { this.pick = null; this.showPacbed(); }
+    else if (was === "range") { this.pick = null; this.socket?.cancelDp(); this.showPacbed(); }
     this.syncRoiInputs();
   }
 
@@ -637,15 +658,21 @@ export class Viewer {
     if (!L || !layer || !this.ds) return;
     if (hi < lo) [lo, hi] = [hi, lo];
     const { on, n, rect } = within(L, lo, hi);
-    this.pick = { lo, hi, layer, on, n, rect, mask: rect ? packBits(on, L.width, rect) : "" };
-    if (rect) this.requestDP();
+    this.pick = { lo, hi, layer, of: this.mapKind(), on, n, rect, mask: rect ? packBits(on, L.width, rect) : "" };
+    if (rect) this.requestDP(); else { this.socket?.cancelDp(); this.showPacbed(); }
+  }
+
+  /** What the map shows, for its limits: a layer, or the quantity of the live map. */
+  private mapKind(): string {
+    const q = this.live?.com?.maps[0];
+    return this.mapLayer !== VIRTUAL_LIVE ? this.mapName : q ? (/com$/.test(q) ? q : `CoM ${q}`) : "virtual image";
   }
 
   /** Another map, or new values on it: its upper 5 % to start with, the same limits if it is the same map. */
   private repick(): void {
     if (this.mode !== "range" || !this.mapImage || !this.mapLayer) return;
     const h = this.m.mapHist!, p = this.pick;
-    if (p?.layer === this.mapLayer) this.setPick(p.lo, p.hi);
+    if (p?.layer === this.mapLayer && p.of === this.mapKind()) this.setPick(p.lo, p.hi);
     else this.setPick(percentile(h, 95), h.hi);
   }
 
@@ -818,6 +845,7 @@ export class Viewer {
 
   setSource(src: string): void {
     this.dpSource = src;
+    this.updateHash();
     if ((this.sel || this.pick?.rect) && src !== "pacbed") this.requestDP();
     else { this.socket?.cancelDp(); this.socket?.prefetch([]); this.showPacbed(); }
   }
@@ -825,14 +853,15 @@ export class Viewer {
   setInpaint(on: boolean): void {
     this.inpaint = on;
     this.requestDP();
-    if (this.live || this.virt) this.compute(this.liveOf);
+    if (this.live || this.virt) this.recompute(this.liveOf);
   }
 
   private onDp(f: DpFrame): void {
     if (this.dpSource === "pacbed") return;
     const [sy, sx] = this.sig;
     this.error = null;
-    const shown: ShownDp = { image: { data: f.image, width: sx, height: sy }, hist: f.hist, hdr: f.hdr };
+    const mask = f.query?.mask, pick = mask && this.pick?.mask === mask ? this.pick : null;
+    const shown: ShownDp = { image: { data: f.image, width: sx, height: sy }, hist: f.hist, hdr: f.hdr, query: f.query, pick };
     this.dp = shown;
     this.drawNow("dp");                                    // the DP (and its overlay) first ...
     perf.record("dp.client", this.reqLag + (performance.now() - f.timing.received));
@@ -950,13 +979,15 @@ export class Viewer {
 
   removePart(i: number): void {
     this.parts = this.parts.filter((_, j) => j !== i);
-    this.compute();
+    if (!this.parts.length) this.sign = 1;
+    if (this.whole) this.compute(); else this.setTool("none");
   }
 
   /** The ring from angle a0 to a1 only (degrees from kx towards ky); the whole circle: null. */
   setSegment(s: { a0: number; a1: number } | null): void {
     this.segment = s && s.a1 - s.a0 < 360 ? s : null;
     if (this.det?.kind !== "ring") return;
+    if (this.preset) this.tool = "ring";                    // a changed preset is a ring of its own
     const { a0: _a, a1: _b, ...ring } = this.det;
     this.det = { ...ring, ...this.segment };
     this.compute();
@@ -966,6 +997,7 @@ export class Viewer {
   setRadius(i: number, r: number, done: boolean): void {
     const d = this.det;
     if (d?.kind !== "ring") return;
+    if (this.preset) this.tool = "ring";
     this.det = i ? { ...d, r1: Math.max(r, (d.r0 ?? 0) + 0.5) } : { ...d, r0: Math.min(Math.max(0, r), d.r1 - 0.5) };
     if (done) this.compute(); else this.preview();
   }
@@ -1009,11 +1041,19 @@ export class Viewer {
     this.ds = { ...ds, calib };
     this.datasets = this.datasets.map((d) => (d === ds ? this.ds! : d));
     if (this.units.length > had || !(this.units as string[]).includes(this.kUnit)) this.kUnit = defaultUnit(calib, this.kPref);
-    if (this.tool === "ring" && this.det?.kind === "ring") this.det = { ...this.det, cy: calib.centre[0], cx: calib.centre[1] };
-    if (this.quantity === "sum" && this.tool !== "ring") return;
+    const [y, x] = ds.calib.centre, [cy, cx] = calib.centre, moved = <D extends Detector>(d: D): D =>       // rings around the centre
+      (d.kind === "ring" && d.cy === y && d.cx === x ? { ...d, cy, cx } : d);
+    if (this.det && !this.preset) this.det = moved(this.det);
+    this.parts = this.parts.map((p) => ({ ...p, det: moved(p.det) }));
+    if (this.quantity === "sum" && (!this.whole || JSON.stringify([this.whole]) === JSON.stringify(this.liveOf))) return;
+    this.recompute();
+  }
+
+  /** compute() for a reason other than a new detector: another map that is looked at stays. */
+  private recompute(what?: Detector[] | ComRequest | null): void {
     const aside = this.live != null && this.layerId !== VIRTUAL_LIVE;
-    this.compute();
-    if (aside && this.virt) this.virt = { ...this.virt, shown: true };          // another map is looked at: leave it there
+    this.compute(what);
+    if (aside && this.virt) this.virt = { ...this.virt, shown: true };
   }
 
   vdDown(p: PointerPos): void {
@@ -1058,12 +1098,13 @@ export class Viewer {
   }
 
   /** Computes the image of the detector or the CoM map (a new job cancels the running one). */
-  compute(what: Detector[] | ComRequest | null = this.request()): void {
+  compute(what?: Detector[] | ComRequest | null): void {
+    this.updateHash();
+    what ??= this.request();
     if (!what || !this.socket) return;
-    const kind = (w: typeof what | null) => (Array.isArray(w) ? "sum" : w?.maps[0]);
+    const kind = (w: Detector[] | ComRequest | null) => (Array.isArray(w) ? "sum" : w?.maps[0]);
     const over = this.live?.state === "preview" && kind(this.liveOf) === kind(what);
     this.liveOf = what;
-    this.updateHash();
     this.startVirtual(this.socket.requestVirtual(what, this.inpaint), false, over);
     this.vdProg = "starting…";
     this.vdProgress = 0;
@@ -1111,6 +1152,7 @@ export class Viewer {
     this.disp[id] = k.disp;
     if (this.layers.get(VIRTUAL_LIVE) !== k.image) return; // another detector meanwhile: its image stays
     const shown = this.layerId === VIRTUAL_LIVE;
+    if (shown && this.pick) this.pick = { ...this.pick, layer: id, of: info.name };        // the same values, now a layer
     this.dropLive();
     if (shown) void this.selectLayer(id);
   }
@@ -1156,8 +1198,10 @@ export class Viewer {
     const d = defaultDisp(display, range), mine = before === display.cmap ? this.disp[VIRTUAL_LIVE]?.cmap : undefined;
     this.disp[VIRTUAL_LIVE] = { cmap: mine ?? d.cmap, vmin: d.vmin, vmax: d.vmax > d.vmin ? d.vmax : d.vmin + 1 };   // keeps a colormap picked by hand
     if (!v.shown || this.layerId === VIRTUAL_LIVE) {       // shown from the first frame on, unless left meanwhile
+      const other = this.layerId !== VIRTUAL_LIVE;
       this.layerId = this.mapLayer = VIRTUAL_LIVE;
       this.mapImage = image;
+      if (other) this.updateHash();                        // the URL names no layer now
     }
     if (preview) {
       this.drawNow("map");
@@ -1198,7 +1242,8 @@ export class Viewer {
     const v: ViewHash = { ds: ds.id, k: this.kUnit };
     if (lid && lid !== VIRTUAL_LIVE && meta?.group !== VIRTUAL_GROUP) v.layer = lid;   // session layers do not last
     if (this.dpSource !== "all") v.src = this.dpSource;
-    const auto = this.tool.startsWith("preset:") && +this.tool.slice(7) >= ds.detectors.length && !ds.layers.length && this.quantity === "sum";
+    const first = this.presets[ds.detectors.length], auto = !ds.layers.length && this.quantity === "sum" && !!first &&
+      JSON.stringify(this.whole) === JSON.stringify(withDetectorDefaults(first.det, this.centre));
     if (this.whole && !auto) v.det = this.quantity === "sum" ? this.whole : this.det ?? undefined;       // (the first map comes by itself)
     if (this.quantity !== "sum") v.com = { maps: [this.quantity], ...this.com };
     const d = v.layer ? this.disp[v.layer] : undefined, L = v.layer ? this.layers.get(v.layer) : undefined, d0 = L && defaultDisp(meta, L.range);

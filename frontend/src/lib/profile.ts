@@ -58,6 +58,8 @@ export function histogramCurve(h: Histogram, most = 128): Curve {
   for (let i = 0; i < n; i++) {
     const a = binEdge(h, i * step), b = binEdge(h, Math.min(h.bins, (i + 1) * step));
     x[i] = h.log ? Math.log10(Math.sqrt(a * b)) : (a + b) / 2;
+    if (i === 0) x[i] = h.log ? Math.log10(a) : a;               // the ends of the curve are those of the values
+    if (i === n - 1) x[i] = h.log ? Math.log10(b) : b;
     for (let k = i * step; k < Math.min(h.bins, (i + 1) * step); k++) y[i] += h.counts[k];
   }
   return { x, y };
@@ -72,6 +74,7 @@ export function niceLength(v: number): number {
 /** Positions (row by row) whose value is within [lo, hi], their number and their bounding box (null: none). */
 export function within(img: ImageData2D, lo: number, hi: number) {
   const { width: w, height: h, data } = img, on = new Uint8Array(w * h);
+  lo = Math.fround(lo); hi = Math.fround(hi);                   // the map is float32: so are its limits, as on the server
   let n = 0, y0 = h, y1 = 0, x0 = w, x1 = 0;
   for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
     if (!(data[i] >= lo && data[i] <= hi)) continue;

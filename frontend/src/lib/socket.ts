@@ -197,7 +197,7 @@ export class DatasetSocket implements DatasetSocketApi {
     if (this.decoding.get(req.key) === req) this.decoding.delete(req.key);
     if (this.closed) return;
     const frame: DpFrame = {
-      hdr: d.hdr, image: d.image, hist: d.hist, cached: false,
+      hdr: d.hdr, image: d.image, hist: d.hist, cached: false, query: req.q,
       timing: { requested: req.requested, received, decoded: performance.now() },
     };
     this.cache.set(req.key, frame);

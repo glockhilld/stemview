@@ -139,7 +139,7 @@ object on stdout (logs go to stderr) and can write the image as float32 `.npy` o
 stemview info configs/scan1.toml                      # validate; shape, detector, calibration, layers, presets
 stemview schema                                       # JSON Schema of the config format and plugin options
 stemview dp configs/scan1.toml --y 50 --x 500 -o dp.png             # one pattern (add --h / --w for an ROI sum)
-stemview dp configs/scan1.toml --where exx 0.01 0.03 -o grains.npy   # sum over the positions with exx in this range
+stemview dp configs/scan1.toml --where exx 1 3 -o grains.npy         # sum over the positions with 1 <= exx <= 3 (%)
 stemview dp configs/scan1.toml --max -o max.png                     # largest value of any frame, pixel by pixel
 stemview layer configs/scan1.toml exx -o exx.npy                    # a real-space map (--fft: its spectrum)
 stemview virtual configs/scan1.toml --det '{"kind": "ring", "r0": 40, "r1": 90}' -o adf.png

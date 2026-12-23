@@ -19,7 +19,7 @@ def _num(det, key, default=None):
     v = det.get(key, default)
     if v is None:
         raise ValueError(f"{det['kind']} detector needs {key!r}")
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not abs(v) < 1e30:
         raise ValueError(f"detector {key!r} must be a number, got {v!r}")
     return v
 
@@ -30,6 +30,9 @@ def normalize_detector(det, ds) -> dict:
     if not isinstance(det, dict):
         raise ValueError(f"detector must be an object, got {det!r}")
     kind = det.get("kind")
+    known = {"kind", *(k for some in KINDS.get(kind, {}).values() for k in some), *(["r0"] if kind == "disk" else [])}
+    if kind in KINDS and (unknown := det.keys() - known):               # a disk ignores r0
+        raise ValueError(f"{kind} detector has no {', '.join(map(repr, sorted(unknown, key=str)))}")
     if kind in ("ring", "disk"):
         out = dict(kind=kind, cy=_num(det, "cy", float(ds.centre[0])), cx=_num(det, "cx", float(ds.centre[1])),
                    r1=_num(det, "r1"))
@@ -37,6 +40,8 @@ def normalize_detector(det, ds) -> dict:
             out["r0"] = _num(det, "r0", 0)
             if "a0" in det or "a1" in det:                              # a segment: degrees from x towards y
                 out.update(a0=_num(det, "a0", 0), a1=_num(det, "a1", 360))
+                if out["a1"] - out["a0"] < 360 and (out["a1"] - out["a0"]) % 360 == 0:
+                    raise ValueError(f"ring segment from {out['a0']} to {out['a1']} degrees is empty")
         return out
     if kind == "rect":
         return dict(kind=kind, **{k: _num(det, k) for k in ("y0", "y1", "x0", "x1")})
@@ -49,6 +54,8 @@ def normalize_detector(det, ds) -> dict:
         parts = det.get("parts")
         if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_PARTS or not all(isinstance(p, dict) for p in parts):
             raise ValueError(f"combine detector needs 'parts': 1 to {MAX_PARTS} of {{\"det\": {{...}}, \"weight\": 1}}")
+        if any(p.keys() - {"det", "weight"} for p in parts):
+            raise ValueError("a part of a combine detector has only 'det' and 'weight'")
         parts = [dict(det=normalize_detector(p.get("det"), ds), weight=_num(dict(p, kind=kind), "weight", 1)) for p in parts]
         if any(p["det"]["kind"] == "combine" for p in parts):
             raise ValueError("combine detectors cannot be nested")
@@ -67,8 +74,9 @@ def detector_weight(det, ds):
         r0 = det["r0"] if kind == "ring" else 0
         w = (r >= r0) & (r < det["r1"])
         if det.get("a1", 360) - det.get("a0", 0) < 360 and kind == "ring":
-            a = np.degrees(np.arctan2(yy - det["cy"], xx - det["cx"]))
-            w &= (a - det["a0"]) % 360 < (det["a1"] - det["a0"]) % 360
+            a = np.degrees(np.arctan2(yy - det["cy"], xx - det["cx"])) % 360
+            lo, hi = det["a0"] % 360, det["a1"] % 360                   # neighbours share a border exactly
+            w &= (a >= lo) & (a < hi) if lo <= hi else (a >= lo) | (a < hi)
         return w.astype(np.float32)
     if kind == "combine":
         return sum(np.float32(p["weight"]) * detector_weight(p["det"], ds) for p in det["parts"])

@@ -102,7 +102,7 @@ describe("crop and names", () => {
   const img = { data: new Float32Array(4), width: 2, height: 2 };
   const DP = { image: img, hist: null, hdr: { y0: 360, y1: 361, x0: 386, x1: 387, n: 5, total: 16638 } };
   const view = (over: Partial<Record<string, any>>) => ({
-    m: { fft: false, show: "a", ref: null, shown: "dp" in over ? over.dp : DP }, mode: "point",
+    m: { fft: false, show: "a", ref: null, view: "a", shown: "dp" in over ? over.dp : DP }, mode: "point",
     ds, mapImage: img, mapLayer: "exx", layerMeta: { name: "εxx" }, mapName: "εxx", mapUnit: "%",
     mapDisplay: { cmap: "RdBu_r", vmin: -1, vmax: 1, scale: "linear" },
     dp: DP,
@@ -122,7 +122,7 @@ describe("crop and names", () => {
   it("DP: pixel / ROI, pose, inpaint off, PACBED; metadata with pose-0 scan rectangle and calibration", () => {
     expect(exportSubject(view({}), "dp", null)!.name).toBe("scan1_dp_y360_x386");
     const roi = { y0: 100, y1: 140, x0: 300, x1: 360, n: 2400, total: 1 };
-    expect(exportSubject(view({ dp: { image: img, hdr: roi }, dpSource: "p2", inpaint: false }), "dp", null)!.name)
+    expect(exportSubject(view({ dp: { image: img, hdr: roi, query: { rect: roi, poses: [2], inpaint: false } } }), "dp", null)!.name)
       .toBe("scan1_dp_y100-139_x300-359_pose2_noinpaint");
     expect(exportSubject(view({ dp: { image: img, hdr: null } }), "dp", null)!.name).toBe("scan1_pacbed");
     const m = exportSubject(view({}), "dp", null)!.meta;

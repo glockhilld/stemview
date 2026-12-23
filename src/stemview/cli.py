@@ -13,9 +13,10 @@ Headless (no server, no browser; for scripts and AI agents): one JSON object on 
 
     stemview info    [CONFIG ...] [--only ID ...]          what is installed; the datasets of the configs, validated
     stemview schema                                        JSON Schema of the config format, plugin options, detectors
-    stemview dp      CONFIG --y Y --x X [--h H] [--w W] [--pose K ...] [--no-inpaint] [-o OUT.npy|OUT.png]
-    stemview layer   CONFIG LAYER [-o OUT.npy|OUT.png]
-    stemview virtual CONFIG --det JSON|PRESET [--det ...] [--no-inpaint] [--no-cache] [-o OUT.npy|OUT.png]
+    stemview dp      CONFIG [--y Y --x X [--h H] [--w W]] [--where LAYER LO HI] [--max] [--pose K ...] [--no-inpaint]
+                     [-o OUT.npy|OUT.png]
+    stemview layer   CONFIG LAYER [--fft] [-o OUT.npy|OUT.png]
+    stemview virtual CONFIG --det JSON|PRESET [--det ...] [--no-inpaint] [--no-cache] [--fft] [-o OUT.npy|OUT.png]
     stemview com     CONFIG [--map x|y|magnitude|direction|icom|dcom ...] [--rotation DEG|auto] [-o OUT.npy|OUT.png]
     stemview calibrate CONFIG [--semi-angle MRAD] [--rotation DEG|auto] ... [--write] [-o OUT.npy|OUT.png]
                                                            mean pattern, bright-field disk, detectors made from it
@@ -254,6 +255,8 @@ def _finish(a, img, info, each=None, then=None, **defaults) -> int:
     info = dict(ok=True, **info)
     if getattr(a, "fft", False):
         img, info["fft"] = headless.fft(a.ds, img)
+        info["stats"] = [headless.stats(s) for s in img] if img.ndim == 3 else headless.stats(img)      # of what is written
+        info.pop("display", None)
         each, defaults = None, dict(scale="log")
     if a.output:
         render = dict(defaults, percentile=tuple(a.percentile), zoom=a.zoom)
@@ -347,6 +350,7 @@ def _query_parser(sub, name, func, text, description):
     p.add_argument("config", metavar="CONFIG", help="dataset TOML file or data file (or a directory of configs, with "
                                                     "--dataset)")
     _source_arg(p)
+    p._negative_number_matcher = re.compile(r"-(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$")      # -1e-3 is a value (Python < 3.13)
     p.add_argument("--dataset", metavar="ID", help="dataset id, when the config holds several")
     p.set_defaults(func=func, json=True)
     return p
@@ -468,8 +472,8 @@ def build_parser() -> argparse.ArgumentParser:
                        "statistics and the plugins' result for that pixel or region.")
     dp.add_argument("--y", type=int, help="grid row (0-based); without --y and --x: the whole scan")
     dp.add_argument("--x", type=int, help="grid column (0-based)")
-    dp.add_argument("--h", type=int, help="rows to sum (default: 1)")
-    dp.add_argument("--w", type=int, help="columns to sum (default: 1)")
+    dp.add_argument("--h", type=int, help="rows to sum (default: 1, or all without --y and --x)")
+    dp.add_argument("--w", type=int, help="columns to sum (default: 1, or all without --y and --x)")
     dp.add_argument("--where", nargs=3, metavar=("LAYER", "LO", "HI"),
                     help="only positions where LO <= layer <= HI (ids as for `layer`)")
     dp.add_argument("--max", action="store_true",
@@ -488,7 +492,7 @@ def build_parser() -> argparse.ArgumentParser:
                        "Virtual images over the whole scan, all detectors in one pass. Prints JSON statistics.")
     vp.add_argument("--det", action="append", required=True, metavar="JSON|PRESET",
                     help='detector in detector px, e.g. \'{"kind": "ring", "r0": 40, "r1": 90}\' (kinds: ring, disk, '
-                         'rect, spots; see `stemview schema`), or the name of a preset: a plugin\'s, or BF, ABF, ADF, HAADF, '
+                         'rect, spots, combine; see `stemview schema`), or the name of a preset: a plugin\'s, or BF, ABF, ADF, HAADF, '
                          'total (see `calibrate`); repeat for several')
     _virtual_args(vp)
     _fft_arg(vp)
@@ -500,8 +504,8 @@ def build_parser() -> argparse.ArgumentParser:
                        "JSON: units, statistics, what was done and the detector rotation that fits the data.")
     mp.add_argument("--map", action="append", choices=("x", "y", "magnitude", "direction", "icom", "dcom"),
                     help="repeat for several (default: x and y)")
-    mp.add_argument("--region", metavar="JSON|PRESET", help="detector pixels to use, as `virtual --det` (default: a disk "
-                                                            "of 1.3 x the bright-field radius)")
+    mp.add_argument("--region", metavar="JSON|PRESET", help="detector pixels to use, as `virtual --det` but no combine "
+                                                            "(default: a disk of 1.3 x the bright-field radius)")
     _rotation_args(mp, "instead of calib.rotation_deg")
     mp.add_argument("--no-descan", action="store_true", help="x, y, magnitude, direction, dcom: keep the offset and drift "
                                                              "of the beam (px from calib.centre)")

@@ -1,6 +1,6 @@
 // Measuring and comparing what is on screen: profiles (radial, along a line on either view), a pinned reference
 // pattern (A, B, A - B), the spectrum of the map. Everything here is computed from images the client has already.
-import type { Display, ImageData2D, PointerPos, ViewInfo } from "./lib/contracts";
+import type { Display, ImageData2D, PointerPos } from "./lib/contracts";
 import type { ShownDp, ViewId, Viewer } from "./state.svelte";
 import { spectrum } from "./lib/fft";
 import { histogram, percentile } from "./lib/histogram";
@@ -34,8 +34,9 @@ export class Measure {
 
   // ---------------------------------------------------------------- reference pattern
 
-  /** Frames summed in a pattern (a configured one: the scan's), to compare patterns per frame. */
+  /** What a pattern is divided by to compare it: the frames summed in it (a configured one: the scan's). */
   private frames(dp: ShownDp): number {
+    if (dp.query?.reduce === "max") return 1;                          // a maximum is a value of one frame
     const ds = this.v.ds;
     return dp.hdr?.n || this.v.auto?.frames?.[0] || (ds ? ds.shape[0] * ds.shape[1] * ds.n_poses : 1);
   }
@@ -52,11 +53,16 @@ export class Measure {
     if (this.ref) this.show = this.show === "a" ? "b" : this.show === "b" ? "diff" : "a";
   }
 
+  /** A sum and a maximum have no difference. */
+  comparable = $derived.by(() => !!this.ref && this.ref.dp.query?.reduce === this.v.dp?.query?.reduce);
+  /** What is shown of A, B, A - B. */
+  view = $derived.by((): Show => (!this.ref || (this.show === "diff" && !this.comparable) ? "a" : this.show));
+
   /** The pattern on screen: the live one (A), the pinned one (B), or their difference per frame. */
   shown = $derived.by((): ShownDp | null => {
     const a = this.v.dp, b = this.ref;
-    if (!a || !b || this.show === "a") return a;
-    if (this.show === "b") return b.dp;
+    if (!a || !b || this.view === "a") return a;
+    if (this.view === "b") return b.dp;
     const p = a.image.data, q = b.dp.image.data, na = 1 / this.frames(a), nb = 1 / b.frames, data = new Float32Array(p.length);
     for (let i = 0; i < data.length; i++) data[i] = p[i] * na - q[i] * nb;
     return { image: { ...a.image, data }, hist: histogram(data), hdr: a.hdr };
@@ -64,7 +70,7 @@ export class Measure {
 
   /** Display of a difference: symmetric about 0. */
   diffDisplay = $derived.by((): Display | null => {
-    if (this.show !== "diff" || !this.ref || !this.shown) return null;
+    if (this.view !== "diff" || !this.shown) return null;
     const h = this.shown.hist, m = Math.max(Math.abs(percentile(h, 0.2)), Math.abs(percentile(h, 99.8)), 1e-6);
     return { cmap: "RdBu_r", vmin: -m, vmax: m, scale: "linear" };
   });
@@ -87,7 +93,7 @@ export class Measure {
   /** The curves of the profile: the image on screen; for patterns also the pinned one, then both per frame. */
   curves = $derived.by((): { curve: Curve; color?: string }[] => {
     if (this.profile === "map") { const c = this.curve(this.fft ? null : this.v.mapImage, "map"); return c ? [{ curve: c }] : []; }
-    const a = this.show === "diff" ? this.shown : this.v.dp, b = this.show === "diff" ? null : this.ref, c = this.curve(a?.image, "dp");
+    const a = this.view === "diff" ? this.shown : this.v.dp, b = this.view === "diff" ? null : this.ref, c = this.curve(a?.image, "dp");
     if (!c || !a) return [];
     if (!b) return [{ curve: c }];
     const d = this.curve(b.dp.image, "dp")!, per = (q: Curve, n: number) => ({ x: q.x, y: q.y.map((y) => y / n) });
@@ -141,10 +147,12 @@ export class Measure {
 
   // ---------------------------------------------------------------- spectrum of the map
 
-  /** Not of coarse previews: their steps would look like a lattice. */
-  spec = $derived.by(() => {
+  private last: ImageData2D | null = null;
+  /** Not of coarse previews, whose steps would look like a lattice: until the exact map is there, the last one stays. */
+  spec = $derived.by((): ImageData2D | null => {
     const v = this.v, L = v.mapImage;
-    return this.fft && L && !(v.live && v.mapLayer === "__virtual" && v.live.state !== "exact") ? spectrum(L) : null;
+    if (!this.fft || !L) return (this.last = null);
+    return v.live && v.mapLayer === "__virtual" && v.live.state !== "exact" ? this.last : (this.last = spectrum(L));
   });
   specDisplay = $derived.by((): Display => {
     const h = this.spec && histogram(this.spec.data);
@@ -166,6 +174,3 @@ export class Measure {
 
 /** "d 1.92 Å" for a length k in 1/nm. */
 export const spacing = (k: number) => (k > 0 && Number.isFinite(k) ? `d ${fmt(10 / k)} Å` : "");
-/** Overlay code gets the line of a view only while it is edited. */
-export type LineOverlay = { line: Line; width: number } | null;
-export type { ViewInfo };

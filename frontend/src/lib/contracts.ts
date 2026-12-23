@@ -55,6 +55,7 @@ export interface DpFrame {
   hist: Histogram;              // of `image`, computed in the worker
   cached: boolean;              // served from the client DP cache
   timing: { requested: number; received: number; decoded: number };   // performance.now() stamps
+  query?: DpQuery;              // what was asked for
 }
 
 export interface VirtualFrame { hdr: VirtualHeader; images: Float32Array[] }   // k images of ny*nx (rows >= done: 0)
