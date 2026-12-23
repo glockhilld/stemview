@@ -47,32 +47,30 @@ export function exportSubject(v: Viewer, target: ExportTarget, crop: Crop | null
   }
   const dp = v.m.shown;
   if (!dp) return null;
-  if (v.m.show === "diff" && v.m.ref) return {
-    image: dp.image, display: v.dpDisplay, unit: "counts/frame", name: safeName(`${ds.id}_dp_difference${cropText(crop)}`),
+  if (v.m.view === "diff" && v.m.ref) return {
+    image: dp.image, display: v.dpDisplay, unit: dp.query?.reduce === "max" ? "counts" : "counts/frame", name: safeName(`${ds.id}_dp_difference${cropText(crop)}`),
     meta: { ...common, kind: "dp_difference", a: v.position.where, b: v.m.ref.name, display: { ...v.dpDisplay } },
   };
   const h = dp.hdr, d = v.dpDisplay, c = ds.calib;
   let what = "pacbed", src: Record<string, unknown> = { source: v.pacbedName };
-  if (h && v.mode === "range" && v.pick && v.m.show === "a") {
-    what = `dp_${v.pick.layer.startsWith("__") ? "virtual" : v.pick.layer}_in_range`;
-    src = { source: "positions by value", layer: v.pick.layer, lo: v.pick.lo, hi: v.pick.hi, positions: v.pick.n, frames: h.n };
-  } else if (h) {
+  if (h) {
+    const q = dp.query, p = dp.pick, max = q?.reduce === "max", inpaint = (q?.inpaint ?? true) && !max, pose = q?.poses?.[0];
     const one = h.y1 - h.y0 === 1 && h.x1 - h.x0 === 1, g = ds.grid;
-    what = one ? `dp_y${h.y0}_x${h.x0}` : `dp_y${h.y0}-${h.y1 - 1}_x${h.x0}-${h.x1 - 1}`;
-    const pose = /^p(\d+)$/.exec(v.dpSource);
-    if (pose) what += `_pose${pose[1]}`;
-    if (!v.inpaint) what += "_noinpaint";
-    if (v.dpSource === "max") what += "_max";
-    src = { source: pose ? `pose ${pose[1]}` : ds.n_poses > 1 ? `aligned sum of ${ds.n_poses} poses` : "frame",
+    what = p ? `dp_${p.of}_in_range` : one ? `dp_y${h.y0}_x${h.x0}` : `dp_y${h.y0}-${h.y1 - 1}_x${h.x0}-${h.x1 - 1}`;
+    if (pose != null) what += `_pose${pose}`;
+    if (q && !q.inpaint) what += "_noinpaint";
+    if (max) what += "_max";
+    src = { source: pose != null ? `pose ${pose}` : ds.n_poses > 1 ? `aligned sum of ${ds.n_poses} poses` : "frame",
             grid_rect: { y0: h.y0, y1: h.y1, x0: h.x0, x1: h.x1 },
             pose0_scan_rect: { y0: h.y0 + g[0], y1: h.y1 + g[0], x0: h.x0 + g[2], x1: h.x1 + g[2] },
-            frames: h.n, reduce: v.dpSource === "max" ? "max" : "sum", total_counts: h.total, inpaint: v.inpaint && v.dpSource !== "max" };
+            frames: h.n, reduce: max ? "max" : "sum", total_counts: h.total, inpaint,
+            ...(p ? { positions_with: { map: p.of, layer: p.layer, lo: p.lo, hi: p.hi, positions: p.n } } : {}) };
   }
   return {
     image: dp.image, display: d, unit: "counts",
     name: safeName(`${ds.id}_${what}${cropText(crop)}`),
     meta: { ...common, kind: "dp", ...src, unit: "counts", display: { ...d },
-            contrast_percentiles: { min: v.minPct, max: v.maxPct },
+            contrast_percentiles: v.dpFixed ? null : { min: v.minPct, max: v.maxPct },
             calib: { centre: c.centre, mrad_per_px: c.mrad_per_px || null, inv_nm_per_px: c.inv_nm_per_px || null,
                      ht_kv: c.ht_kv } },
   };
@@ -94,9 +92,9 @@ export function command(v: Viewer, target: ExportTarget): string | null {
       `${v.com.descan ? "" : " --no-descan"}${v.com.highpass ? ` --highpass ${v.com.highpass}` : ""}${v.com.pose ? ` --pose ${v.com.pose}` : ""}${fft}${end} -o map.npy`;
     return lid && det ? `stemview virtual CONFIG --det ${quote(JSON.stringify(det))}${fft}${end} -o map.npy` : null;
   }
-  const h = v.dp?.hdr, pose = /^p(\d+)$/.exec(v.dpSource), p = v.mode === "range" ? v.pick : null;
-  if (v.m.show !== "a" || !v.dp || (p && p.layer.startsWith("__"))) return null;
+  const h = v.dp?.hdr, q = v.dp?.query, pose = q?.poses?.[0], p = v.dp?.pick;
+  if (v.m.view !== "a" || !v.dp || (p && !ds.layers.some((l) => l.id === p.layer && l.group !== "virtual"))) return null;
   if (!h) return `stemview calibrate CONFIG --dataset ${quote(ds.id)} -o dp.npy`;
   const at = p ? ` --where ${quote(p.layer)} ${p.lo} ${p.hi}` : ` --y ${h.y0} --x ${h.x0}` + (h.y1 - h.y0 > 1 || h.x1 - h.x0 > 1 ? ` --h ${h.y1 - h.y0} --w ${h.x1 - h.x0}` : "");
-  return `stemview dp CONFIG${at}${v.dpSource === "max" ? " --max" : ""}${pose ? ` --pose ${pose[1]}` : ""}${end} -o dp.npy`;
+  return `stemview dp CONFIG${at}${q?.reduce === "max" ? " --max" : ""}${pose != null ? ` --pose ${pose}` : ""}${end} -o dp.npy`;
 }

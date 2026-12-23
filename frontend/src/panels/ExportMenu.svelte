@@ -33,7 +33,7 @@
   const cli = $derived(open ? command(v, target) : null);
   async function copy() {
     await navigator.clipboard.writeText(cli!);
-    message = "copied; CONFIG stands for the config or data file";
+    message = "copied; CONFIG stands for the config or data file" + (target === "map" && v.live?.com ? ", which must hold the calibration in use" : "");
   }
   const size = $derived.by(() => {
     if (!subject) return "";

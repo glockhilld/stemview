@@ -158,7 +158,7 @@ def dp(ds: Dataset, y: int | None = None, x: int | None = None, h: int | None = 
     if (y is None) != (x is None):
         raise ConfigError("give both y and x, or none of them for the whole scan")
     if y is None:
-        y, x, h, w = 0, 0, h or ny, w or nx
+        y, x, h, w = 0, 0, ny if h is None else h, nx if w is None else w
     h, w = 1 if h is None else h, 1 if w is None else w
     if h < 1 or w < 1 or not (0 <= y and y + h <= ny and 0 <= x and x + w <= nx):
         raise ConfigError(f"{ds.id}: y {y}:{y + h}, x {x}:{x + w} is outside the grid (ny, nx) = ({ny}, {nx})")
@@ -176,12 +176,15 @@ def dp(ds: Dataset, y: int | None = None, x: int | None = None, h: int | None = 
             raise ConfigError(f"{ds.id}: the map for `where` has shape {np.shape(where)}, the grid is {ds.shape}")
         pick = np.asarray(where, bool)[y:y + h, x:x + w]
         said["positions"] = int(pick.sum())
+        if not said["positions"]:
+            raise ConfigError(f"{ds.id}: no position " + (f"has {said['layer']} between {said['lo']:g} and {said['hi']:g} (its values: "
+                              f"{np.nanmin(a):g} to {np.nanmax(a):g})" if "layer" in said and np.isfinite(a).any() else "is selected"))
     t0 = time.perf_counter()
     if where is None and not maximum:
         img, n = ds.dp(y, y + h, x, x + w, poses, inpaint)
     else:
         img, n = ds.dp_where(pick, y, x, poses, inpaint, "max" if maximum else "sum")
-    iy, ix = np.unravel_index(int(np.argmax(img)), img.shape)
+    iy, ix = np.unravel_index(int(np.argmax(np.where(np.isfinite(img), img, -np.inf))), img.shape)
     info = dict(dataset=ds.id, kind="dp", rect=dict(y0=y, y1=y + h, x0=x, x1=x + w), where=said or None,
                 reduce="max" if maximum else "sum", frames=int(n), poses=list(poses) if poses is not None else None,
                 inpaint=bool(inpaint and not maximum and ds.correction.has_inpaint), stats=stats(img),
@@ -283,7 +286,7 @@ def virtual(ds: Dataset, dets: list[dict], inpaint: bool = True, cache=None):
     t0 = time.perf_counter()
     img, cached = ds.virtual_cached(w, inpaint, cache)
     info = dict(dataset=ds.id, kind="virtual", detectors=dets, names=[describe(d, ds) for d in dets],
-                pixels=[int(m.sum()) for m in w], inpaint=bool(inpaint and ds.correction.has_inpaint),
+                pixels=[int(np.count_nonzero(m)) for m in w], inpaint=bool(inpaint and ds.correction.has_inpaint),
                 cached=cached, seconds=round(time.perf_counter() - t0, 3), stats=[stats(a) for a in img])
     return img, jsonable(info)
 

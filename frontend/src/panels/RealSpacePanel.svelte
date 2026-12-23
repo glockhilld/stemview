@@ -83,7 +83,8 @@
       {/if}
     {/if}
     <Popover title="colormap and display range" heading="map display" class="shrink" bind:open={displayOpen}>
-      {#snippet trigger()}<span class="ell">{d ? `${d.cmap} · ${fmt(d.vmin)}…${fmt(d.vmax)}` : "display"}</span>{/snippet}
+      {#snippet trigger()}<span class="ell">{v.m.fft ? "spectrum: log" : d ? `${d.cmap} · ${fmt(d.vmin)}…${fmt(d.vmax)}` : "display"}</span>{/snippet}
+      {#if v.m.fft}<span class="muted">settings of the map; its spectrum has its own</span>{/if}
       {#if d && displayOpen && v.m.mapHist}
         <Contrast hist={v.m.mapHist} lo={d.vmin} hi={d.vmax} label="histogram of the map" onauto={() => v.autoRange()}
                   onlimits={(vmin, vmax, done) => v.setLayerDisp({ vmin, vmax }, done)} />
@@ -116,13 +117,13 @@
   {#if v.mode === "roi"}
     <Toolbar label="ROI">
       <ToolGroup label="ROI">
-        <NumberField label="y0" bind:value={v.roi.y0} step={1} min={0} width="56px" onchange={() => v.roiFromInputs()}
+        <NumberField label="y0" value={v.roi.y0} step={1} min={0} width="56px" onchange={(x) => { v.roi.y0 = x; v.roiFromInputs(); }}
                      title="top row (grid coordinates, as in the readout)" />
-        <NumberField label="x0" bind:value={v.roi.x0} step={1} min={0} width="56px" onchange={() => v.roiFromInputs()}
+        <NumberField label="x0" value={v.roi.x0} step={1} min={0} width="56px" onchange={(x) => { v.roi.x0 = x; v.roiFromInputs(); }}
                      title="left column" />
-        <NumberField label="h" bind:value={v.roi.h} step={1} min={1} width="56px" onchange={() => v.roiFromInputs()}
+        <NumberField label="h" value={v.roi.h} step={1} min={1} width="56px" onchange={(x) => { v.roi.h = x; v.roiFromInputs(); }}
                      title="height in scan pixels" />
-        <NumberField label="w" bind:value={v.roi.w} step={1} min={1} width="56px" onchange={() => v.roiFromInputs()}
+        <NumberField label="w" value={v.roi.w} step={1} min={1} width="56px" onchange={(x) => { v.roi.w = x; v.roiFromInputs(); }}
                      title="width in scan pixels" />
       </ToolGroup>
       <Toggle label="fixed size" checked={v.roiFixed} onchange={(on) => v.setRoiFixed(on)}

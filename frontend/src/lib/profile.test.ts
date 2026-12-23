@@ -36,7 +36,7 @@ describe("profiles", () => {
   it("histogram curve, nice lengths", () => {
     const h = histogram(Float32Array.from({ length: 1000 }, (_, i) => i - 500), 10), c = histogramCurve(h);
     expect([...c.y].reduce((a, b) => a + b)).toBe(1000);
-    expect(c.x[0]).toBeGreaterThan(-500);
+    expect([c.x[0], c.x[9]]).toEqual([-500, 499]);             // the ends are those of the values
     const few = histogramCurve(h, 4);
     expect([few.y.length, [...few.y].reduce((a, b) => a + b)]).toEqual([4, 1000]);
     expect([0.03, 1, 1.2, 4.9, 7, 1e4].map(niceLength).map((v) => +v.toPrecision(3))).toEqual([0.05, 1, 2, 5, 10, 1e4]);
@@ -49,6 +49,7 @@ describe("profiles", () => {
     // rows 1..3: 0011111 1110111 1110000 -> 00111111 11011111 10000000(padded)
     expect([...atob(packBits(r.on, 7, r.rect!))].map((c) => c.charCodeAt(0))).toEqual([0b00111111, 0b11011111, 0b10000000]);
     expect(within(img, 100, 200).rect).toBeNull();
+    expect(within({ data: Float32Array.from([0.3, 0.1]), width: 2, height: 1 }, 0.1, 0.3).n).toBe(2);      // limits as float32
   });
 });
 

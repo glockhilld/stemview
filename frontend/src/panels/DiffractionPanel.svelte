@@ -65,7 +65,8 @@
             title={v.ds && !v.ds.inpaint ? "this dataset has no inpainting matrix" : "inpaint masked detector pixels"} />
     <span class="spacer"></span>
     <Popover title="DP display: scale, colormap, contrast" heading="DP display" align="end" class="shrink" bind:open={displayOpen}>
-      {#snippet trigger()}<span class="ell">{v.dpScale} · {v.dpCmap} · {v.dpFixed ? "fixed" : `${v.minPct}–${v.maxPct} %`}</span>{/snippet}
+      {#snippet trigger()}<span class="ell">{#if v.m.diffDisplay}A − B · ±{+v.m.diffDisplay.vmax.toPrecision(3)}{:else}{v.dpScale} · {v.dpCmap} · {v.dpFixed ? "fixed" : `${v.minPct}–${v.maxPct} %`}{/if}</span>{/snippet}
+      {#if v.m.diffDisplay}<span class="muted">settings of A and B; the difference has its own: linear, symmetric about 0</span>{/if}
       {#if displayOpen && v.m.shown && !v.m.diffDisplay}
         <Contrast hist={v.m.shown.hist} lo={v.dpDisplay.vmin} hi={v.dpDisplay.vmax} label="histogram of the pattern"
                   onlimits={(vmin, vmax, done) => v.setDpDisplay({ fixed: { vmin, vmax } }, done)} onauto={() => v.setDpDisplay({ fixed: null })} />
@@ -110,7 +111,7 @@
   </Toolbar>
   {#if v.cal}<CalibBar {v} cal={v.cal} />{/if}
   <div class="image">
-    <ImageView bind:this={view} image={v.m.shown?.image ?? null} display={v.dpDisplay} {overlay} largest
+    <ImageView bind:this={view} image={v.m.shown?.image ?? null} display={v.dpDisplay} {overlay} largest={!v.m.diffDisplay}
                cursor={v.cal ? "move" : v.m.profile === "dp" ? "crosshair" : v.tool === "none" ? "crosshair" : "cell"}
                onhover={(p) => v.dpHover(p)} ondown={(p) => v.vdDown(p)} onmove={(p) => v.vdMove(p)}
                onup={(p) => v.vdUp(p)} onclick={() => v.vdUp(null)} oncancel={() => v.cancelDrag()} onstats={(s) => v.onStats("dp", s)} />

@@ -5,7 +5,7 @@ import type { DetectorInfo, DpFrame, DpQuery, LayerImage, SocketHandlers, ViewHa
 import type { CalibValues, ComRequest, DatasetMeta, Detector, DpHeader, Prim, Result } from "./lib/protocol";
 import { histogram, percentile } from "./lib/histogram";
 import { createShortcuts } from "./lib/ui/shortcuts";
-import { command } from "./exporting";
+import { command, exportSubject } from "./exporting";
 import { appShortcuts } from "./keys";
 import { calibToml, CalibTool } from "./calibration.svelte";
 import { defaultDisp, dpRange, neighbours, turned, VIRTUAL_LIVE, Viewer, type Deps, type SocketLike } from "./state.svelte";
@@ -51,7 +51,7 @@ class FakeSocket implements SocketLike {
   answer(v = 1, result: Result | null = null, q = this.reqs[this.reqs.length - 1]) {
     const [sy, sx] = this.ds.sig, image = new Float32Array(sy * sx).fill(v), now = performance.now();
     const hdr: DpHeader = { op: "dp", rid: 1, ...q.rect, n: 1, total: v * sy * sx, max: v, ms: 3, enc: "dense", result };
-    const f: DpFrame = { hdr, image, hist: histogram(image), cached: false, timing: { requested: now, received: now, decoded: now } };
+    const f: DpFrame = { hdr, image, hist: histogram(image), cached: false, query: q, timing: { requested: now, received: now, decoded: now } };
     this.h.dp(f);
   }
   /** A frame of the virtual job `rid`: every pixel = rid (progress: only the first `done` rows, the rest 0). */
@@ -1034,7 +1034,11 @@ describe("measuring", () => {
     expect(v.m.shown).toBe(v.dp);
     v.m.next();
     expect(v.m.shown!.image.data[0]).toBe(8);
+    v.setSource("max"); s.answer(3);
+    expect([v.m.comparable, exportSubject(v, "dp", null)!.name]).toEqual([false, "a_dp_y3_x3"]);   // B is still what it was
     v.m.next();
+    expect([v.m.view, v.m.shown]).toEqual(["a", v.dp]);                          // a sum and a maximum: no difference
+    v.setSource("all"); s.answer(2);
     expect(v.m.shown!.image.data[0]).toBe(-6);
     expect(v.dpDisplay).toMatchObject({ cmap: "RdBu_r", scale: "linear" });
     expect(v.dpDisplay.vmax).toBeCloseTo(6); expect(v.dpDisplay.vmin).toBeCloseTo(-6);
@@ -1074,12 +1078,39 @@ describe("positions by value", () => {
     expect(v.position.where).toBe("1 position with εxx 5.5 to 6.5");
     v.setSource("max");
     expect(s.reqs.at(-1)).toMatchObject({ reduce: "max", mask: "gA==" });
+    s.answer();
+    expect(exportSubject(v, "dp", null)!.name).toBe("a_dp_xx_in_range_max");
+    expect(command(v, "dp")).toBe("stemview dp CONFIG --where 'exx' 5.5 6.5 --max --dataset 'a' -o dp.npy");
     v.setPick(100, 200);
     expect(v.pick!.n).toBe(0);
+    expect(s.reqs.at(-1)!.rect).toEqual({ y0: 0, y1: 20, x0: 0, x1: 30 });      // nothing picked: the whole scan again
+    s.answer();
+    expect(v.position.where).toBe("whole scan");
     await v.selectLayer("total");
     expect(v.pick!.layer).toBe("total");
+    const n = s.cancelledDp;
     v.setMode("point");
-    expect(v.pick).toBeNull();
+    expect([v.pick, s.cancelledDp]).toEqual([null, n + 1]);
+  });
+
+  it("limits belong to a kind of map; a kept map takes them along", async () => {
+    const s = await boot();
+    s.live();
+    v.setTool("ring");
+    s.virtual(s.virtuals.at(-1)!.rid, "final");
+    v.setMode("range");
+    v.setPick(0, 1000);
+    v.keep();
+    s.answerKeep("k1", "virtual: det");
+    expect(v.pick).toMatchObject({ layer: "k1", lo: 0, hi: 1000 });
+    s.answer();
+    expect(command(v, "dp")).toBeNull();                    // the command line does not know kept maps
+    v.setQuantity("x");
+    s.h.virtual({ hdr: { op: "virtual", rid: s.virtuals.at(-1)!.rid, k: 1, done: 20, total: 20, final: true, shape: [20, 30], ranges: [[0, 1]],
+                         com: { maps: ["x"], region: "", pose: 0, rotation_deg: 0, flip: false, bad: { hot: 0, dead: 0 }, fit: null } },
+                  images: [Float32Array.from({ length: 600 }, (_, i) => i / 600)] });
+    expect(v.pick!.of).toBe("CoM x");
+    expect(v.pick!.hi).toBeLessThan(1);
   });
 
   it("maximum: of the ROI, or of the whole scan", async () => {
@@ -1102,7 +1133,7 @@ describe("combined detectors", () => {
     v.vdDown(P(4, 4)); v.vdUp(P(6, 4));
     expect(s.virtuals.at(-1)!.dets).toEqual([{ kind: "combine", parts: [{ det: ring, weight: 1 }, { det: v.det, weight: -1 }] }]);
     v.removePart(0);
-    expect(v.whole).toEqual({ kind: "combine", parts: [{ det: v.det, weight: -1 }] });
+    expect([v.whole, v.sign]).toEqual([v.det, 1]);           // nothing is left to subtract it from
     v.setTool("none");
     expect(v.whole).toBeNull();
     v.setTool("ring");
@@ -1111,6 +1142,20 @@ describe("combined detectors", () => {
     expect(v.det).toMatchObject({ a0: -45, a1: 45 });
     v.setSegment({ a0: 0, a1: 360 });
     expect(v.det).not.toHaveProperty("a0");
+    v.addPart(-1);
+    v.removePart(0);
+    expect([v.sign, v.tool, v.whole]).toEqual([1, "none", null]);
+  });
+
+  it("every ring around the centre moves with it; a changed preset is a ring of its own", async () => {
+    auto = { frames: null, fit: { ok: false, reason: "" }, detectors: [{ name: "ADF", det: { kind: "ring", cy: 3, cx: 4, r0: 1, r1: 2 } }] };
+    const s = await boot();
+    v.setTool("ring"); v.addPart(1);
+    v.setTool("preset:1");
+    v.setRadius(1, 3, true);
+    expect(v.tool).toBe("ring");
+    s.h.calib({ op: "calib", rid: null, calib: { ...CALIB, centre: [2, 2] } });
+    expect(s.virtuals.at(-1)!.dets[0]).toMatchObject({ parts: [{ det: { cy: 2, cx: 2 } }, { det: { cy: 2, cx: 2, r1: 3 } }] });
   });
 });
 
@@ -1135,6 +1180,36 @@ describe("the whole view in the URL, and as a command", () => {
     expect(v.mapLayer).toBe("total");
     expect(v.mapDisplay).toMatchObject({ cmap: "magma", vmax: 4 });
     expect(hash).toEqual(url);
+  });
+
+  it("the map on screen is the one a reload shows; what was switched off is gone", async () => {
+    const s = await boot();
+    v.setTool("ring");
+    s.virtual(s.virtuals.at(-1)!.rid, "final");
+    expect([hash.layer, hash.det?.kind]).toEqual([undefined, "ring"]);
+    v.setSource("max");
+    expect(hash.src).toBe("max");
+    v.setSource("all"); v.setTool("none"); v.setQuantity("x"); v.setQuantity("sum");
+    expect([hash.src, hash.det, hash.com]).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("presets come back as presets; only the one that comes by itself is left out", async () => {
+    const ADF = { name: "ADF", det: { kind: "ring" as const, cy: 1.5, cx: 1.5, r0: 1, r1: 2 } };
+    auto = { frames: null, fit: { ok: false, reason: "" }, detectors: [BF, ADF] };
+    await boot({ ds: "b" });
+    expect(hash.det).toBeUndefined();
+    v.setTool("preset:1");
+    const s = await boot({ ...hash });
+    expect([v.tool, s.virtuals.length, s.virtuals[0].dets]).toEqual(["preset:1", 1, [ADF.det]]);
+    await boot({ det: A.detectors[0].det });
+    expect(v.tool).toBe("preset:0");
+  });
+
+  it("a locked position with the maximum is not replaced by the mean pattern; another dataset's detector is dropped", async () => {
+    let s = await boot({ ds: "a", src: "max", y: 5, x: 6 });
+    expect(s.reqs.at(-1)).toMatchObject({ rect: rect(5, 6), reduce: "max" });
+    s = await boot({ ds: "gone", src: "max", det: { kind: "disk", r1: 3 }, y: 1, x: 2 });
+    expect([v.dpSource, v.det, s.virtuals.length, v.sel]).toEqual(["all", null, 0, rect(1, 2)]);
   });
 
   it("a CoM map comes back with its options; an untouched view keeps a short URL", async () => {

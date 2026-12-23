@@ -68,6 +68,52 @@ def test_repeated_events_of_a_pixel_count_together(tmp_path):
     check_reader(RawCSRReader(toml), vol)
 
 
+def test_largest_value_over_poses_with_gaps(two, tmp_path):
+    """A pixel that one pose does not have, or has as NaN, takes the value of the other."""
+    vols = [np.full((*NAV, *SIG), v, "<f4") for v in (-5.0, -7.0)]
+    vols[0][:, :, 3, 4] = np.nan
+    for k, v in enumerate(vols):
+        np.save(tmp_path / f"{k}.npy", v)
+    ds = Dataset(dict(schema=1, id="n", source=dict(reader="frames", poses=[str(tmp_path / f"{k}.npy") for k in (0, 1)]),
+                      align=dict(dp_offsets=[[0, 0], [2, 1]])))
+    img, _ = ds.dp_where(np.ones(NAV, bool), op="max")
+    assert (img[-2:] == -5).all() and img[3, 4] == -7 and (np.delete(img.ravel(), 3 * 14 + 4) == -5).all()
+
+
+def test_sparse_selections_stay_small_and_checked(tmp_path, monkeypatch):
+    vol = random_volume(np.random.default_rng(5), (6, 8), (10, 11), per_frame=30)
+    big = RawCSRReader(write_raw_csr(tmp_path, "be", vol, data=">u2"))
+    monkeypatch.setattr("stemview.readers.raw_csr.CONVERT", 70)          # converted a few frames at a time
+    check_reader(big, vol)
+    toml = write_raw_csr(tmp_path, "bad", vol)
+    idx = np.fromfile(tmp_path / "bad_indices.bin", "<u4"); idx[3] = 4000; idx.tofile(tmp_path / "bad_indices.bin")
+    with pytest.raises(ValueError, match="outside"):
+        RawCSRReader(toml).combine_frames(np.ones((6, 8), bool), 0, 0)
+
+
+@pytest.mark.parametrize("layout", ["contiguous", "chunked", "swapped"])
+def test_nan_pixels_in_every_layout(tmp_path, layout, run_server):
+    h5py = pytest.importorskip("h5py")
+    vol = np.random.default_rng(0).poisson(3, (*NAV, *SIG)).astype("<f4")
+    clean = vol.copy()
+    vol[:, :, 5, 6] = np.nan
+    with h5py.File(tmp_path / "n.h5", "w") as f:
+        f.create_dataset("d", data=vol.transpose(2, 3, 0, 1) if layout == "swapped" else vol, chunks=(2, 3, *SIG) if layout == "chunked" else None)
+    ds = Dataset(dict(schema=1, id="n", source=dict(reader="hdf5", poses=[str(tmp_path / "n.h5")],
+                                                    **(dict(axes="sy sx ny nx") if layout == "swapped" else {}))))
+    w = np.ones(SIG, np.float32); w[5, 6] = 0
+    np.testing.assert_allclose(ds.virtual(w), (clean * w).sum((2, 3)))
+    assert np.isnan(ds.virtual(np.stack([w, w + 1]))[1]).all() and np.isfinite(ds.virtual(np.stack([w, w + 1]))[0]).all()
+
+    async def body(conn, *_):
+        rect = dict(op="dp", y0=0, y1=2, x0=0, x1=3)
+        return [await ask(conn, dict(rect, rid=1)), await ask(conn, dict(rect, rid=2, reduce="max"))]
+    for (h, _), op in zip(ws_session(run_server, {"n": ds}, "n", body), (np.sum, np.max)):
+        want = op(clean[:2, :3], (0, 1)); want[5, 6] = 0
+        assert h["op"] == "dp" and h["total"] == pytest.approx(want.sum()) and h["max"] == want.max()
+    assert headless.dp(ds, 0, 0, maximum=True)[1]["argmax"] != [5, 6]
+
+
 @pytest.mark.parametrize("op, inpaint", [("sum", True), ("sum", False), ("max", True)])
 def test_selected_positions(two, op, inpaint):
     _, vols, cfg = two
@@ -129,7 +175,7 @@ def test_dp_command_where_and_max(two, tmp_path, capsys):
     code, out = run("dp", toml, "--max", "-o", tmp_path / "b.npy")
     assert out["reduce"] == "max" and out["inpaint"] is False and out["rect"] == dict(y0=0, y1=7, x0=0, x1=9)
     assert np.array_equal(np.load(tmp_path / "b.npy"), ds.dp_where(np.ones(NAV, bool), op="max")[0])
-    for argv, text in ((("--where", "n", "a", "3"), "LAYER LO HI"), (("--where", "q", "1", "3"), "no layer"), (("--y", "1"), "both")):
+    for argv, text in ((("--where", "n", "a", "3"), "LAYER LO HI"), (("--where", "n", "-2e1", "-1e-3"), "0 to 62"), (("--h", "0"), "outside"), (("--where", "q", "1", "3"), "no layer"), (("--y", "1"), "both")):
         code, out = run("dp", toml, *argv)
         assert code == 1 and text in out["error"]
 
@@ -146,11 +192,18 @@ def test_segments_and_combinations(two):
     assert np.array_equal(detector_weight(dict(ring, a0=-10, a1=350), ds), detector_weight(ring, ds))
     both = dict(kind="combine", parts=[dict(det=dict(ring, a0=-45, a1=45)), dict(det=dict(ring, a0=135, a1=225), weight=-1)])
     assert np.array_equal(detector_weight(both, ds), parts[0] - parts[2])
+    for a0 in (0.1, -71.3, 200.7):                                       # a border through pixel centres belongs to one side
+        c = dict(kind="ring", cy=6, cx=6, r0=1, r1=6)
+        cut = [detector_weight(dict(c, a0=a0 + 90 * k, a1=a0 + 90 * (k + 1)), ds) for k in range(4)]
+        assert np.array_equal(sum(cut), detector_weight(c, ds))
     a, info = headless.virtual(ds, [both, dict(ring, a0=-45, a1=45), dict(ring, a0=135, a1=225)])
+    assert info["pixels"][0] == info["pixels"][1] + info["pixels"][2] > 0
     assert np.array_equal(a[0], a[1] - a[2]) and info["names"][0].startswith("+[ring 1-5 px, -45 to 45°] −[ring")
     for bad, text in ((dict(kind="combine", parts=[]), "parts"), (dict(kind="combine", parts=[dict(det=both)]), "nested"),
                       (dict(kind="combine", parts=[dict(det=ring, weight="1")]), "weight"), (dict(ring, a0="x"), "a0"),
-                      (dict(kind="combine", parts=[dict(weight=1)]), "detector must be an object")):
+                      (dict(kind="combine", parts=[dict(weight=1)]), "detector must be an object"),
+                      (dict(kind="combine", parts=[dict(det=ring, wieght=-1)]), "only 'det' and 'weight'"), (dict(ring, a0=20, a1=20), "empty"),
+                      (dict(kind="disk", r1=3, a0=5), "no 'a0'"), (dict(ring, r1=float("nan")), "must be a number"), (dict(ring, r1=1e39), "must be a number")):
         with pytest.raises(ValueError, match=text):
             normalize_detector(bad, ds)
     with pytest.raises(ConfigError, match="combination"):
@@ -174,4 +227,5 @@ def test_spectrum_of_a_lattice(two, tmp_path, capsys):
     toml.write_text(dump_toml(two[2]))
     assert cli.main(["layer", str(toml), "n", "--fft", "-o", str(tmp_path / "f.npy")]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["fft"]["unit"] == "1/px" and np.load(tmp_path / "f.npy").shape == (16, 16)
+    f = np.load(tmp_path / "f.npy")
+    assert out["fft"]["unit"] == "1/px" and f.shape == (16, 16) and out["stats"]["max"] == pytest.approx(float(f.max()))

@@ -1,8 +1,8 @@
 # AGENTS.md
 
 stemview: viewer for 4D-STEM data (sparse raw_csr, dense HDF5 / EMD, NPY, EMPAD, MIB, raw binary). Python server (tornado) + Svelte/WebGL2
-browser client + headless CLI. AI agents are first-class users: everything the browser shows is reachable from
-the command line as JSON, `.npy` and `.png`. This file is the entry point for agents; `CLAUDE.md` imports it.
+browser client + headless CLI. AI agents are first-class users: every pattern, map and table of the browser is
+reachable from the command line as JSON, `.npy` and `.png` (profiles and differences follow from the `.npy`). This file is the entry point for agents; `CLAUDE.md` imports it.
 Not installed yet, or no config for the user's data: follow [`AGENT_SETUP.md`](AGENT_SETUP.md) first.
 
 ## 1. Using stemview as an agent (no browser, no server)
@@ -34,9 +34,9 @@ Recipes:
 | Which keys may a config have? | `stemview schema` → `.config`, `.plugins.<type>`; commented examples in `examples/` |
 | Look at a diffraction pattern | `stemview dp CONFIG --y 50 --x 500 -o dp.png`, then open `dp.png` |
 | Sum of a region (ROI) | add `--h 20 --w 30` (rectangle from `(y, x)`); without `--y --x` the whole scan = PACBED |
-| Pattern of the grains / phase with a given value | `stemview dp CONFIG --where exx 0.01 0.03 -o dp.npy` (positions with lo <= layer <= hi) |
+| Pattern of the grains / phase with a given value | `stemview dp CONFIG --where exx 1 3 -o dp.npy` (positions with lo <= layer <= hi, in the unit of the layer: `info` → `.layers[].unit`) |
 | Weak spots that few frames have | `stemview dp CONFIG --max -o max.png` (largest single-frame value per pixel, raw) |
-| Periods in a map | `--fft` with `layer`, `virtual`, `com`; `.fft` has `zero`, `per_px`, `unit` |
+| Periods in a map | `--fft` with `layer`, `virtual`, `com`; `.fft` has `zero`, `per_px`, `unit`, `.stats` is that of the spectrum |
 | DPC signal of a segmented detector | `--det '{"kind": "combine", "parts": [{"det": {"kind": "ring", "r0": 5, "r1": 20, "a0": -45, "a1": 45}}, {"det": {"kind": "ring", "r0": 5, "r1": 20, "a0": 135, "a1": 225}, "weight": -1}]}'` |
 | Numbers, not pictures | `-o out.npy` (float32, `numpy.load`); the JSON always has `stats` (min, max, mean, sum, nan) |
 | Strain / spot-fit values at a pixel | `stemview dp ...` → `.result.tables` (same tables as the info panel) |
@@ -77,6 +77,7 @@ From Python (same functions the CLI calls; every `info` is plain JSON):
 from stemview.headless import open_dataset, dp, layer, virtual, save
 ds = open_dataset("configs/scan1.toml")
 img, info = dp(ds, y=50, x=500, h=1, w=1)                # (sy, sx) float32
+img, info = dp(ds, where=my_bool_map)                    # the positions marked in a (ny, nx) map
 vimg, info = virtual(ds, [{"kind": "ring", "r0": 40, "r1": 90}])   # (K, ny, nx) float32
 save("adf.png", vimg[0], scale="linear")
 ```
@@ -146,8 +147,9 @@ No linter is configured; match the surrounding style (line length ≤ 120, compa
   `frontend/package.json` (+ lock), `uv.lock`, the examples in `docs/protocol-v1.md`.
 - **Release** = tag `vX.Y.Z` + GitHub release with the wheel and sdist from `uv build` attached. The wheel URL
   in `AGENT_SETUP.md` and the README's Install section names the version: update both in the release commit.
-- What the client can compute from images it has (profiles, histograms, spectra, differences) needs no request; the
-  same for scripts lives in `headless.py` / `render.py` (`spectrum` equals `frontend/src/lib/fft.ts`).
+- What the client can compute from images it has (profiles, histograms, spectra, differences) needs no request. The
+  spectrum exists on both sides (`render.spectrum`, `frontend/src/lib/fft.ts`): keep them equal; the rest scripts take
+  from the `.npy`.
 - New reader / plugin: implement the protocol in `readers/base.py` / `plugins/base.py`, register the entry point
   in `pyproject.toml`, run `uv sync` (entry points are read from the installed metadata), check a reader with
   `stemview.readers.testing`.

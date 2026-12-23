@@ -20,9 +20,10 @@
 <Toolbar label="compare">
   <button type="button" disabled={!v.dp} title="keep this pattern to compare others with (b)" onclick={() => m.pin()}>pin DP</button>
   {#if m.ref}
-    <Segmented label="pattern shown" value={m.show} onchange={(s: Show) => { m.show = s; }} options={[
+    <Segmented label="pattern shown" value={m.view} onchange={(s: Show) => { m.show = s; }} options={[
       { value: "a", label: "A", title: "the live pattern" }, { value: "b", label: "B", title: `pinned: ${m.ref.name}` },
-      { value: "diff", label: "A − B", title: "difference per frame (v: next)" }]} />
+      { value: "diff", label: "A − B", disabled: !m.comparable,
+        title: m.comparable ? "difference per frame (v: next)" : "a sum and a maximum have no difference" }]} />
     <span class="grow muted mono" title={m.ref.name}>B: {m.ref.name}</span>
     <button type="button" class="ghost icon" aria-label="unpin" title="unpin" onclick={() => m.unpin()}><Icon name="close" /></button>
   {/if}

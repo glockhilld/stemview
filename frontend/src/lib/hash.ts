@@ -8,7 +8,7 @@ import type { KUnit } from "./protocol";
 
 const K_UNITS: readonly KUnit[] = ["px", "mrad", "1/nm"];
 const KEYS = ["ds", "layer", "k", "y", "x", "h", "w", "src", "det", "com", "map", "dp"] as const;
-const DETECTORS = ["ring", "disk", "rect", "spots", "combine"], SCALES = ["log", "sqrt", "linear"];
+const SCALES = ["log", "sqrt", "linear"], COM_MAPS = ["x", "y", "magnitude", "direction", "icom", "dcom"];
 
 /** A JSON value that passes `ok`, else undefined (the server checks detectors in detail). */
 function json<T>(s: string | null, ok: (v: any) => boolean): T | undefined {
@@ -18,6 +18,17 @@ function json<T>(s: string | null, ok: (v: any) => boolean): T | undefined {
   } catch { return undefined; }
 }
 const numbers = (...v: unknown[]) => v.every((x) => typeof x === "number" && Number.isFinite(x));
+
+/** Has everything the client needs to draw and combine it. */
+function isDetector(d: any, part = false): boolean {
+  switch (d?.kind) {
+    case "ring": case "disk": return numbers(d.r1, d.r0 ?? 0, d.cy ?? 0, d.cx ?? 0, d.a0 ?? 0, d.a1 ?? 0);
+    case "rect": return numbers(d.y0, d.y1, d.x0, d.x1);
+    case "spots": return numbers(d.r) && Array.isArray(d.points) && d.points.every((p: any) => Array.isArray(p) && p.length === 2 && numbers(...p));
+    case "combine": return !part && Array.isArray(d.parts) && d.parts.length > 0 && d.parts.every((p: any) => numbers(p?.weight) && isDetector(p.det, true));
+    default: return false;
+  }
+}
 
 /** A non-negative integer written as plain digits ("07" is fine; "1e2", "-1", "1.5", " 3", "" are not). */
 function int(s: string | null, min: number): number | undefined {
@@ -41,8 +52,8 @@ export function parseHash(hash: string): ViewHash {
   if (w !== undefined) v.w = w;
   const src = p.get("src");
   if (src && /^(p\d+|pacbed|max)$/.test(src)) v.src = src;
-  const det = json<ViewHash["det"]>(p.get("det"), (d) => DETECTORS.includes(d.kind));
-  const com = json<ViewHash["com"]>(p.get("com"), (c) => Array.isArray(c.maps) && typeof c.maps[0] === "string");
+  const det = json<ViewHash["det"]>(p.get("det"), (d) => isDetector(d));
+  const com = json<ViewHash["com"]>(p.get("com"), (c) => Array.isArray(c.maps) && COM_MAPS.includes(c.maps[0]));
   const map = json<ViewHash["map"]>(p.get("map"), (m) => Array.isArray(m) && typeof m[0] === "string" && numbers(m[1], m[2]));
   const dp = json<ViewHash["dp"]>(p.get("dp"), (d) => Array.isArray(d) && SCALES.includes(d[0]) && typeof d[1] === "string" && numbers(d[2], d[3]));
   return Object.assign(v, det && { det }, com && { com }, map && { map }, dp && { dp });

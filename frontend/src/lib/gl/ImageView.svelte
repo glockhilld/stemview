@@ -354,7 +354,10 @@
     display: block;
   }
   .ov { touch-action: none; }
-  .reduced { position: absolute; right: 6px; bottom: 4px; font: 10px/1.2 system-ui, sans-serif; color: #fff; opacity: .55; cursor: help; }
+  .reduced {
+    position: absolute; right: 6px; bottom: 6px; padding: 1px 5px; border-radius: 4px; cursor: help;
+    font: 10px/1.3 system-ui, sans-serif; color: #fff; background: rgba(0, 0, 0, .6);
+  }
   .msg {
     position: absolute;
     inset: auto 12px 12px 12px;

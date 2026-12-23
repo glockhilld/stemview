@@ -112,9 +112,18 @@ class Stack:
         def frames(k):
             y0, _, x0, _ = self.pose_rect(k, gy0, gy0, gx0, gx0)
             return combine_frames(self.readers[k], pick, y0, x0, op)
-        return self._combine(frames, poses, inpaint and op == "sum", np.add if op == "sum" else np.maximum)
+        if op == "sum":
+            return self._combine(frames, poses, inpaint)
+        top, seen, n = np.full(self.sig_shape, np.nan), np.zeros(self.sig_shape, bool), 0
+        for k in range(self.n_poses) if poses is None else poses:
+            acc, nk = frames(k)
+            if nk:
+                on = self.to_frame0(np.ones(self.sig_shape, bool), k)            # where this pose has pixels at all
+                top = np.fmax(top, np.where(on, self.to_frame0(acc.reshape(self.sig_shape), k), np.nan))
+                seen |= on; n += nk
+        return np.where(seen, top, 0).astype(np.float32), n
 
-    def _combine(self, frames, poses, inpaint, ufunc=np.add):
+    def _combine(self, frames, poses, inpaint):
         out = np.zeros(self.sig_shape, np.float64); n = 0
         for k in range(self.n_poses) if poses is None else poses:
             acc, nk = frames(k)
@@ -122,8 +131,7 @@ class Stack:
                 continue
             if inpaint:
                 acc = self.correction.inpaint(acc)
-            acc = self.to_frame0(acc.reshape(self.sig_shape), k)
-            out, n = (ufunc(out, acc) if n else acc.astype(np.float64)), n + nk
+            out += self.to_frame0(acc.reshape(self.sig_shape), k); n += nk
         return out.astype(np.float32), n
 
     def pose_sums(self):

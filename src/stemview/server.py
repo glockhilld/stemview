@@ -296,8 +296,9 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
         res = await res
         flat = img.ravel()
         nz = np.flatnonzero(flat)
-        hdr = dict(op="dp", rid=req.get("rid"), y0=y0, y1=y1, x0=x0, x1=x1, n=n, total=float(flat.sum()),
-                   max=float(flat.max()), ms=round((time.perf_counter() - t0) * 1e3, 1), result=res)
+        ok = flat[np.isfinite(flat)]                  # a broken detector pixel may be NaN
+        hdr = dict(op="dp", rid=req.get("rid"), y0=y0, y1=y1, x0=x0, x1=x1, n=n, total=float(ok.sum()),
+                   max=float(ok.max(initial=0)), ms=round((time.perf_counter() - t0) * 1e3, 1), result=res)
         if len(nz) < ds.n_sig // 2:
             hdr["enc"] = "sparse"; hdr["nnz"] = int(len(nz))
             hdr["dtype"], values = dp_values(flat[nz], self.accept)
