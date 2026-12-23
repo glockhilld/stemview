@@ -18,7 +18,8 @@ stemview schema                    # JSON Schema: config format v1, plugin optio
 stemview dp CONFIG --y Y --x X [--h H --w W] [--pose K ...] [--no-inpaint] [-o OUT.npy|OUT.png]
 stemview layer CONFIG LAYER [-o OUT.npy|OUT.png]
 stemview virtual CONFIG --det '{"kind": "ring", "r0": 40, "r1": 90}' [--det ...] [-o OUT.npy|OUT.png]
-stemview calibrate CONFIG [-o OUT.npy|OUT.png]     # mean pattern and the bright-field disk in it
+stemview com CONFIG [--map x|y|magnitude|direction|icom|dcom ...] [--rotation DEG|auto] [-o OUT.npy|OUT.png]
+stemview calibrate CONFIG [--semi-angle MRAD] [--ht KV] [--rotation DEG|auto] [--write] [-o OUT.npy|OUT.png]
 ```
 
 In a source checkout prefix with `uv run` (`uv run stemview info ...`).
@@ -37,6 +38,9 @@ Recipes:
 | Strain / spot-fit values at a pixel | `stemview dp ...` → `.result.tables` (same tables as the info panel) |
 | Virtual BF / ADF image | `stemview virtual CONFIG --det '{"kind": "disk", "r1": 10}' -o bf.png` |
 | Bright-field disk: centre, radius | `stemview calibrate CONFIG` → `.fit` (`ok: false` + `reason` when there is none; nothing is changed) |
+| Calibrate a config | `stemview calibrate CONFIG --semi-angle 21 --ht 200` → `.set` = what would change; add `--write` once the user agrees (comments stay) |
+| CoM / DPC, iCoM, dCoM | `stemview com CONFIG --map icom --map x -o com.npy`; `.display[]` has the unit per map, `.com.bad` the pixels left out |
+| Rotation between detector and scan | `.com.fit` of `stemview com` (`ok`, `rotation_deg`, `flip`: null = cannot be told); 180° more fits as well: ask the user which sign is right (atoms bright in the iCoM) |
 | BF / ABF / ADF / HAADF without radii | `--det BF` ... (from that fit), `--det total` (all counts) |
 | A plugin's detector preset | `--det "strain spots"` (names: `.datasets[].detectors[].name` of `info`) |
 | A map from the config or a plugin | `stemview layer CONFIG exx -o exx.png` (ids: `.datasets[].layers[].id`) |
@@ -49,6 +53,9 @@ Rules that prevent wrong answers:
   Out-of-range requests are errors (the WebSocket clips instead).
 - **Units**: detector lengths are px. `n` px = `n * calib.mrad_per_px` mrad = `n * calib.inv_nm_per_px` 1/nm;
   a factor of 0 means "not calibrated", not zero. `calib.source` says where a value comes from (`config`, `file`).
+- **CoM needs the rotation**: without `calib.rotation_deg` (or `--rotation`) x, y, direction, iCoM and dCoM are in
+  detector axes, and their names say "rotation not calibrated". x points right, y down. NaN = empty frame, or in
+  `direction` a shift below the noise.
 - **PNG is for looking, `.npy` for values.** PNGs are contrast-stretched (`render.lo`, `render.hi` in the JSON,
   after `--scale`), small images are enlarged (`render.zoom`), NaN is magenta. Defaults: `dp` sqrt scale, gray;
   layers their own colormap. Options: `--scale linear|sqrt|log`, `--percentile LO HI`, `--cmap`, `--zoom N`.
@@ -94,10 +101,11 @@ No linter is configured; match the surrounding style (line length ≤ 120, compa
 | Path | What |
 |---|---|
 | `src/stemview/cli.py` | argparse CLI; heavy imports are deferred so `--help` / `--version` stay fast |
-| `src/stemview/headless.py`, `render.py` | agent / script API behind `info`, `schema`, `dp`, `layer`, `virtual`; PNG writer (numpy + zlib) |
+| `src/stemview/headless.py`, `render.py` | agent / script API behind `info`, `schema`, `dp`, `layer`, `virtual`, `com`, `calibrate`; PNG writer (numpy + zlib) |
 | `src/stemview/config.py` | config format v1 (pydantic), array references, TOML writer |
 | `src/stemview/data.py` | `Dataset` = readers + `core/` stack, correction, calibration + layers + plugins |
 | `src/stemview/overview.py` | mean pattern, bright-field disk fit, presets (`Dataset.overview()`, computed on first use) |
+| `src/stemview/com.py` | centre of mass: sums -> vector maps, iCoM, dCoM, rotation fit (`Dataset.com()` reads and keeps the sums) |
 | `src/stemview/readers/` | `Reader` protocol, `raw_csr.py`, `hdf5.py`, `frames.py` (dense flat files, mapped), `formats.py` (NPY, EMPAD, MIB, raw: layouts and scan shape); registry via entry points `stemview.readers` |
 | `src/stemview/plugins/` | plugin interface, `spot_strain.py`; entry points `stemview.plugins` |
 | `src/stemview/core/kernels.py` | every numba kernel, and the lock they must be called with |
@@ -123,6 +131,8 @@ No linter is configured; match the surrounding style (line length ≤ 120, compa
 - **`Dataset.meta()` never reads data**: listing datasets must stay instant. What needs data goes into `overview()`.
 - **Guesses are shown**: a scan shape, a calibration or a disk that was inferred says so in `meta()` / the JSON, and what
   does not fit is an error with suggestions, never a silent default.
+- **One pass, then arithmetic**: what is linear in the pattern is a set of weights through `Stack.virtual` (mask,
+  inpainting, poses, cancel and cache come with it); what is derived from the sums has parameters, never a new pass.
 - **Previews are never results**: not cached, not kept, not exported, not in the CLI.
 - **Wire protocol** changes need `docs/protocol-v1.md`, `frontend/src/lib/protocol.ts` and `tests/test_protocol_v1.py`
   together; incompatible ones bump `PROTOCOL` (`src/stemview/protocol.py`).

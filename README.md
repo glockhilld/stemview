@@ -20,6 +20,8 @@ disk and lets you explore them in a web browser:
 - drag a region of interest (ROI) to see the summed DP of that region;
 - draw virtual detectors (ring, disk, rectangle, or the fitted Bragg spots) and watch the virtual image follow while
   you drag them; the exact image over the whole scan replaces the preview when you let go;
+- map the centre of mass of the pattern (CoM / DPC), its direction, integral (iCoM: the phase of a thin specimen) and
+  divergence (dCoM), with the rotation between detector and scan found from the data;
 - start without any preparation: the mean pattern, the bright-field disk in it and BF / ABF / ADF / HAADF detectors
   come from the data;
 - overlay strain maps and spot-fit results (fitted disks, reference/model positions, displacement arrows)
@@ -78,7 +80,7 @@ stemview serve CONFIG [CONFIG ...] [--source KEY=VALUE ...] [--host 127.0.0.1] [
 stemview stop   [--port 9123 | --pid-file PATH] [--timeout S] [--json]
 stemview status [--port 9123 | --pid-file PATH] [--json]
 stemview init FILE [-o OUT.toml] [--source KEY=VALUE ...] [--force]
-stemview info | schema | dp | layer | virtual | calibrate ...        # headless, JSON output: see below
+stemview info | schema | dp | layer | virtual | com | calibrate ...        # headless, JSON output: see below
 stemview --version
 ```
 
@@ -137,7 +139,9 @@ stemview schema                                       # JSON Schema of the confi
 stemview dp configs/scan1.toml --y 50 --x 500 -o dp.png             # one pattern (add --h / --w for an ROI sum)
 stemview layer configs/scan1.toml exx -o exx.npy                    # a real-space map
 stemview virtual configs/scan1.toml --det '{"kind": "ring", "r0": 40, "r1": 90}' -o adf.png
+stemview com configs/scan1.toml --map icom --rotation auto -o icom.png        # x, y, magnitude, direction, icom, dcom
 stemview calibrate configs/scan1.toml                 # mean pattern, bright-field disk (centre, radius)
+stemview calibrate configs/scan1.toml --semi-angle 21 --ht 200 --rotation auto --write      # into its [calib] table
 ```
 
 `dp` also returns the plugins' tables for that pixel or region (strain, spot fits). `--det` takes the detector
@@ -160,6 +164,8 @@ share the disk cache with `serve`. Errors exit with 1 and print `{"ok": false, "
 | | Hover readout of k = (kx, ky), \|k\| and azimuth relative to the DP centre (kx to the right, ky down); k unit switchable between px, mrad and 1/nm (1/nm and mrad both available when `[calib]` gives `ht_kv`; used for the k axes, info tables and detector parameters); optional k axes with ticks |
 | | Hovering a plugin primitive (e.g. a spot) highlights its row in the info table and vice versa |
 | Virtual detector | ring / disk / rect (drawn on the DP) or a preset: BF / ABF / ADF / HAADF / total from the fitted bright-field disk, or a plugin's (`spot_strain`: *strain spots*, the disks used in the strain fit). The map follows the detector while it is dragged (a coarse *preview*; sparse and uncompressed data), then the full image is computed, streamed block by block. The next detector replaces it unless you press **keep**, which adds it to the layer list; the × next to the list removes it |
+| Centre of mass | *CoM x / y*, *\|CoM\|*, *direction*, *iCoM*, *dCoM* next to the detector tools: the first map takes one pass over the data, every other one (rotation, flip, drift, high-pass) is made from it in milliseconds, also while a slider moves. The region is 1.3 × the bright-field disk, or the detector drawn; single hot and dead pixels are left out and counted |
+| Calibration | The target button puts a circle on the bright-field disk: drag it there, type the convergence semi-angle, and k is in mrad (with the voltage also in 1/nm). The values hold for the server session; *copy TOML* gives the `[calib]` table for the config |
 | First look | A dataset without maps can be hovered at once and shows the bright-field image. The info panel says what the fit of the bright-field disk found, or why there is none (beam stop, no plateau, overlapping disks); it never changes the calibration |
 | Info panel | Tables from analysis plugins. `spot_strain`: strain ± σ at the pixel, descan, per-spot net counts N, background, displacement from the reference, fit residual (> 2 px highlighted); for an ROI, mean ± standard deviation of the strain over its fitted pixels |
 | URL | The view state is kept in the URL hash: `#ds=scan1&layer=rot&y=50&x=500` opens dataset `scan1` with that pixel locked; add `&h=20&w=30` to restore a locked ROI, `&k=1/nm` for the k unit |
@@ -214,9 +220,9 @@ written inline where that makes sense (`centre = [255.5, 256.5]`). Errors name t
 | `name` | no | Label in the dataset menu (default: `id`) |
 | `[source]` | yes | `reader` (default `"raw_csr"`; `"hdf5"` for HDF5 / EMD; `"frames"` for NPY, EMPAD, MIB, raw binary), `poses` (list of reader locations, one per pose: one entry = a single scan; several = poses of the same area that are aligned and summed on the fly). Every other key is an option of the reader, passed to each pose |
 | `[align]` | no | Omit for a single pose. `scan_shifts`: per pose, integer `[dy, dx]` real-space registration, pose-k scan position = pose-0 scan position − `[dy, dx]` (the shift `np.roll` would apply to pose k to align it with pose 0). `dp_offsets`: per pose, integer `[oy, ox]` offset of the DP centre relative to pose 0, pose-k detector pixel `p` = pose-0 detector pixel `p − [oy, ox]`. Both default to zeros and may be array references. `grid`: `[y0, y1, x0, x1]`, the region shown, in pose-0 scan coordinates (default: the whole pose-0 scan); all maps must have the grid shape `(y1 − y0, x1 − x0)` |
-| `[calib]` | no | `centre`: DP centre `(cy, cx)` in px (default: detector centre). `k_per_px`: detector pixel size (0 = uncalibrated, k in px only) in `k_unit` = `"mrad"` (default) or `"1/nm"`. `ht_kv`: accelerating voltage, converts between mrad and 1/nm with the relativistic electron wavelength (k = θ/λ). `scan_step`, `scan_unit` (default `"nm"`): real-space step |
+| `[calib]` | no | `centre`: DP centre `(cy, cx)` in px (default: detector centre). `k_per_px`: detector pixel size (0 = uncalibrated, k in px only) in `k_unit` = `"mrad"` (default) or `"1/nm"`. `ht_kv`: accelerating voltage, converts between mrad and 1/nm with the relativistic electron wavelength (k = θ/λ). `scan_step`, `scan_unit` (default `"nm"`): real-space step `rotation_deg`, `flip`: from detector to scan axes, used by the centre-of-mass maps: `flip` mirrors the detector's y axis, then `rotation_deg` turns from x towards y (clockwise on the screen); omit = unknown, which the maps say |
 | `[correction]` | no | `mask` (bool `(sy, sx)`: pixels to inpaint), `beam_stop` (bool, display only), `mask_idx` (flat indices of the masked pixels in the row order of `W`; default `np.flatnonzero(mask)`), `inpaint` (`scipy.sparse.save_npz` file with the operator `W`, shape `(len(mask_idx), sy·sx)`: `inpainted[mask_idx] = W @ dp`; without it inpainting is off and masked pixels are zeroed in virtual images), `pacbed` (one reference = summed DP in the pose-0 frame; a list = one per pose, each in its own detector frame, inpainted, shifted by `dp_offsets` and summed) |
-| `[[layer]]` | no | Extra real-space map: `id`, `name`, `array` (2D, grid shape), `group` (default `images`), `cmap` (`gray`, `viridis`, `inferno`, `magma`, `RdBu_r` or `PiYG`; default `gray`), `symmetric` (colour range symmetric about zero, default `false`), `unit` |
+| `[[layer]]` | no | Extra real-space map: `id`, `name`, `array` (2D, grid shape), `group` (default `images`), `cmap` (`gray`, `viridis`, `inferno`, `magma`, `RdBu_r`, `PiYG` or `hue` (cyclic); default `gray`), `symmetric` (colour range symmetric about zero, default `false`), `unit` |
 | `[[plugin]]` | no | An analysis plugin: `type` (an installed plugin, see `GET /api/v1/info`), `id` (default: the type; unique per dataset) and the plugin's options. Built in, `type = "spot_strain"`: `spotfit` (`(ny·nx, K, ≥4)`, row-major over the grid: per position and spot `[y, x, N, bg, ...]` = fitted centre in px (pose-0 frame), net counts, background per pixel; NaN = no fit; enables spot overlays, spot table and a "net counts" layer per spot), `spot_ref` (`(K, 2)` reference positions, metadata), `strain` (`.npz`, see below), `spot_r` (disk radius in px, default 7), `annulus` (`[r_in, r_out]` in px, default `[9, 12]`) |
 
 ### Input formats
@@ -308,6 +314,11 @@ locks, set `HDF5_USE_FILE_LOCKING=FALSE`.
   frame, so the virtual image is exactly that of the DPs shown. Results are streamed to the browser in blocks
   of 16 scan rows; finished images are kept in the disk cache, so the same detector after a restart is
   served at once.
+- **Centre of mass**: three virtual images in one pass (weights 1, y, x), then arithmetic. A plane is subtracted
+  from the shifts (movement of the beam over the scan) before anything is derived from them. The rotation is the angle
+  that leaves the least curl, in closed form for both mirror images; it cannot tell θ from θ + 180° (the sign of the
+  potential), and a specimen with structure in one direction only does not tell the mirror image, which is then said.
+  The integral is solved in a cosine series, so opposite edges of the scan do not affect each other.
 - **Latest request wins**: at most one DP request per client is in flight, and a new virtual-image
   request cancels the running one.
 - **Plugins** (`stemview.plugins`, entry points) turn results of an external analysis into real-space
@@ -328,14 +339,15 @@ locks, set `HDF5_USE_FILE_LOCKING=FALSE`.
 
 | File | Purpose |
 |---|---|
-| `src/stemview/cli.py` | command-line interface (`serve`, `stop`, `status`, `init`; headless `info`, `schema`, `dp`, `layer`, `virtual`) |
+| `src/stemview/cli.py` | command-line interface (`serve`, `stop`, `status`, `init`; headless `info`, `schema`, `dp`, `layer`, `virtual`, `com`, `calibrate`) |
 | `src/stemview/headless.py`, `render.py` | data access without a server (for scripts and AI agents); PNG output |
 | `src/stemview/daemon.py` | background servers: `serve --detach`, `stop`, `status` (pid and log files) |
 | `src/stemview/config.py` | config format v1 (pydantic models, array references) |
 | `src/stemview/readers/` | `Reader` protocol and registry; `raw_csr.py`, `hdf5.py`, `frames.py` (dense frames in flat files), `formats.py` (their layouts, scan shape); `testing.py` (conformance check) |
 | `src/stemview/core/` | `kernels.py` (every numba kernel), `stack.py` (multi-pose alignment), `correction.py` (mask / inpainting), `calibration.py` (centre, k units, electron wavelength), `cache.py` (virtual-image disk cache) |
 | `src/stemview/data.py` | `Dataset`: readers + stack + correction + calibration + layers |
-| `src/stemview/overview.py` | the first look: mean pattern, bright-field disk fit, detectors made from it |
+| `src/stemview/overview.py` | the first look: mean pattern, bright-field disk fit, detectors made from it, bad pixels |
+| `src/stemview/com.py` | centre of mass: vector maps, iCoM, dCoM, rotation fit |
 | `src/stemview/layers.py` | real-space layers (2D maps on the dataset grid) |
 | `src/stemview/plugins/` | plugin interface and registry; `spot_strain.py` (spot-fit and strain results) |
 | `src/stemview/overlay.py` | builders for overlay primitives and info tables |
