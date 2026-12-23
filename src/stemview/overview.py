@@ -4,6 +4,7 @@
     ov.pattern, ov.frames                   # summed pattern; (frames used, frames in the scan), None if configured
     ov.fit                                  # {"ok": True, "centre": [cy, cx], "radius": R, ...} or {"ok": False, "reason"}
     ov.detectors                            # presets [{"name", "det"}]: BF, ABF, ADF, HAADF from the disk, total
+    ov.bad                                  # (hot, dead): bool (sy, sx), single pixels that stand out
 
 The fit is a suggestion: it never changes the calibration, and it says why when it has nothing to offer.
 """
@@ -24,6 +25,7 @@ class Overview:
     frames: tuple[int, int] | None
     fit: dict
     detectors: list
+    bad: tuple[np.ndarray, np.ndarray]
 
 
 def make_overview(ds) -> Overview:
@@ -37,8 +39,29 @@ def make_overview(ds) -> Overview:
             pattern, n = ds.stack.sampled_sum()
         frames = (int(n), int(total))
     centre = ds.calib.centre if ds.cfg.calib.centre is not None else None
-    fit = fit_disk(pattern, centre, ds.mask | ds.stop)
-    return Overview(pattern, frames, fit, disk_detectors(fit, ds.sig_shape))
+    masked = ds.mask | ds.stop
+    fit = fit_disk(pattern, centre, masked)
+    return Overview(pattern, frames, fit, disk_detectors(fit, ds.sig_shape),
+                    tuple(b & ~masked for b in bad_pixels(pattern)))
+
+
+def bad_pixels(pattern) -> tuple[np.ndarray, np.ndarray]:
+    """(hot, dead) pixels of a mean pattern: 5 x more / less than the second-highest / second-lowest neighbour (so that
+    a pair of them is found too, and a sharp Bragg spot, which is wider than a pixel, is not) and far outside the
+    counting noise. Lines and larger clusters are left to `correction.mask`."""
+    img = np.nan_to_num(np.asarray(pattern, np.float64), posinf=0, neginf=0)
+    ring = np.ones((3, 3), bool)
+    ring[1, 1] = False
+    near = [np.clip(ndimage.rank_filter(img, rank, footprint=ring, mode="mirror"), 0, None) for rank in (-2, 1)]
+    mean = ndimage.uniform_filter(np.clip(img, 0, None), 3)
+    some = mean > 0
+    if not some.any():
+        return np.zeros(img.shape, bool), np.zeros(img.shape, bool)
+    diff = (img - ndimage.median_filter(img, 3))[some]                  # variance = gain x mean: the size of one count
+    gain = max(float(np.median(diff ** 2 / mean[some])) / 0.455, float(img[img > 0].min()))
+    hot = img > 5 * near[0] + 10 * np.sqrt(gain * (near[0] + gain))
+    dead = (img < 0.2 * near[1]) & (near[1] - img > 6 * np.sqrt(gain * near[1]))
+    return hot, dead
 
 
 def disk_detectors(fit: dict, sig) -> list[dict]:

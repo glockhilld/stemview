@@ -26,6 +26,9 @@ _ANCHORS = {
                (253, 219, 199), (244, 165, 130), (214, 96, 77), (178, 24, 43), (103, 0, 31)],
     "PiYG": [(142, 1, 82), (197, 27, 125), (222, 119, 174), (241, 182, 218), (253, 224, 239), (247, 247, 247),
              (230, 245, 208), (184, 225, 134), (127, 188, 65), (77, 146, 33), (39, 100, 25)],
+    "hue": [(31, 185, 200), (78, 176, 228), (128, 163, 239), (170, 149, 231), (202, 138, 205), (222, 132, 168),
+            (229, 134, 127), (221, 144, 89), (198, 158, 67), (162, 173, 81), (115, 184, 118), (61, 188, 160),
+            (31, 185, 200)],     # cyclic, equal lightness: for angles
 }
 CMAPS = tuple(_ANCHORS)
 
@@ -44,9 +47,10 @@ def auto_zoom(shape, target=256, most=64) -> int:
     return int(np.clip(-(-target // max(min(shape), 1)), 1, most))
 
 
-def to_rgb(a, cmap="gray", scale="linear", percentile=(0.5, 99.5), symmetric=False, zoom=None):
+def to_rgb(a, cmap="gray", scale="linear", percentile=(0.5, 99.5), symmetric=False, zoom=None, limits=None):
     """2D array -> ((h, w, 3) uint8, what was done). `scale` is applied first (sqrt / log clip negatives to 0;
-    log is log1p), then the contrast limits are the `percentile`s of the finite values (`symmetric`: about zero).
+    log is log1p), then the contrast limits are the `percentile`s of the finite values (`symmetric`: about zero),
+    or `limits` (lo, hi) in the units of `a`.
     `zoom`: integer nearest-neighbour upscaling, None = auto_zoom."""
     a = np.asarray(a, np.float64)
     if a.ndim != 2:
@@ -57,7 +61,9 @@ def to_rgb(a, cmap="gray", scale="linear", percentile=(0.5, 99.5), symmetric=Fal
         a = np.sqrt(np.clip(a, 0, None)) if scale == "sqrt" else np.log1p(np.clip(a, 0, None))
     ok = np.isfinite(a)
     lo, hi = (float(v) for v in np.percentile(a[ok], percentile)) if ok.any() else (0.0, 1.0)
-    if symmetric:
+    if limits is not None:
+        lo, hi = (float(v) for v in limits)
+    elif symmetric:
         hi = max(abs(lo), abs(hi)); lo = -hi
     if hi <= lo:
         hi = lo + 1.0

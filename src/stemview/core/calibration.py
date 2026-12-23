@@ -1,4 +1,5 @@
-"""Calibration: DP centre, reciprocal-space pixel size (mrad or 1/nm), accelerating voltage, scan step.
+"""Calibration: DP centre, reciprocal-space pixel size (mrad or 1/nm), accelerating voltage, scan step, rotation between
+detector and scan.
 
 k is measured from the DP centre (kx along detector columns, ky along rows). Scattering angle and spatial frequency
 are related by  theta = lambda * k  (small angles, k = 1/d without 2 pi), so with lambda in pm
@@ -43,6 +44,8 @@ class Calibration:
     ht_kv: float | None = None          # accelerating voltage; needed only to convert between mrad and 1/nm
     scan_step: float = 0.0              # real-space scan step in scan_unit; 0 = unknown
     scan_unit: str = "nm"
+    rotation_deg: float | None = None   # detector axes -> scan axes, from x towards y (com.py); None = unknown
+    flip: bool | None = None            # the detector's y axis is mirrored (applied before the rotation)
 
     def __post_init__(self):
         if self.k_unit not in K_UNITS:

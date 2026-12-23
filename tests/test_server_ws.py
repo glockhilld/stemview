@@ -246,14 +246,14 @@ def test_ws_virtual(run_server, synth, make_ds, name, det, inpaint, label):
     *progress, (fh, fp) = msgs
     assert len(progress) == 1                         # one block (ny < 16): one progress frame, then final
     for ph, pp in progress:
-        assert set(ph) == {"op", "rid", "k", "done", "total", "final", "shape", "ranges", "names"}
+        assert set(ph) == {"op", "rid", "k", "done", "total", "final", "shape", "ranges", "names", "display"}
         assert ph["op"] == "virtual" and ph["rid"] == 42 and ph["final"] is False and ph["k"] == 1
         assert ph["done"] == ny and ph["total"] == ny and ph["shape"] == [ny, nx]
         snap = np.frombuffer(pp, "<f4").reshape(ny, nx)
         assert np.array_equal(snap[:ph["done"]], ref[:ph["done"]])
         assert ph["ranges"] == [finite_range(snap[:ph["done"]])]
 
-    assert set(fh) == {"op", "rid", "k", "done", "total", "final", "shape", "ranges", "layers", "names", "seconds"}
+    assert set(fh) == {"op", "rid", "k", "done", "total", "final", "shape", "ranges", "layers", "names", "display", "seconds"}
     assert fh["op"] == "virtual" and fh["rid"] == 42 and fh["final"] is True and fh["k"] == 1
     assert fh["done"] == ny and fh["total"] == ny and fh["shape"] == [ny, nx]
     img = np.frombuffer(fp, "<f4").reshape(ny, nx)
@@ -269,7 +269,7 @@ def test_ws_virtual(run_server, synth, make_ds, name, det, inpaint, label):
     assert np.array_equal(np.frombuffer(layer.body, "<f4").reshape(ny, nx), ref)
     assert json.loads(layer.headers["X-Shape"]) == [ny, nx]
     assert listing[0]["layers"][-1] == dict(id=lid, name=label, group="virtual", cmap="gray", symmetric=False,
-                                            unit="")
+                                            unit="counts")
 
 
 def test_ws_virtual_progress_throttle(run_server, synth, make_ds):

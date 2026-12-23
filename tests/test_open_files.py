@@ -308,12 +308,12 @@ def test_calibration_comes_from_the_file_unless_the_config_says_so(tmp_path, vol
     code, out = run(capsys, "init", tmp_path / "s.hspy", "-o", tmp_path / "s.toml")
     c = out["dataset"]["calib"]
     assert (c["k_per_px"], c["k_unit"], c["scan_step"]) == (0.05, "1/nm", 2.0)
-    assert c["source"] == dict(k_per_px="file", ht_kv=None, scan_step="file")
+    assert c["source"] == dict(k_per_px="file", ht_kv=None, scan_step="file", centre=None, rotation_deg=None, flip=None)
     assert read_config(tmp_path / "s.toml")[0].calib.k_per_px == 0.05
     src = dict(reader="hdf5", poses=[str(tmp_path / "s.hspy")])
     ds = Dataset(dict(schema=1, id="s", source=src, calib=dict(k_per_px=0.0, ht_kv=200)))
     assert ds.calib.k_per_px == 0 and ds.calib.scan_step == 2.0
-    assert ds.calib_source == dict(k_per_px="config", ht_kv="config", scan_step="file")
+    assert ds.calib_source == dict(k_per_px="config", ht_kv="config", scan_step="file", centre=None, rotation_deg=None, flip=None)
 
 
 def test_serve_passes_source_options_on(tmp_path, vol, monkeypatch):

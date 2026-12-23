@@ -5,7 +5,7 @@
     name = "Scan 1"                 # default: id
     [source]                        # reader = "raw_csr" (default), poses = [...], + options of the reader
     [align]                         # scan_shifts, dp_offsets, grid (omit for a single pose)
-    [calib]                         # centre, k_per_px, k_unit, ht_kv, scan_step, scan_unit
+    [calib]                         # centre, k_per_px, k_unit, ht_kv, scan_step, scan_unit, rotation_deg, flip
     [correction]                    # mask, beam_stop, mask_idx, inpaint, pacbed
     [[layer]]                       # id, name, array, cmap, group, symmetric, unit
     [[plugin]]                      # type (an installed plugin), id (default: type), + the plugin's options,
@@ -37,7 +37,7 @@ from .plugins import PluginOptions, plugin_class
 from .readers import reader_for
 
 log = logging.getLogger("stemview")
-CMAPS = ("gray", "viridis", "inferno", "magma", "RdBu_r", "PiYG")      # colormaps the client knows
+CMAPS = ("gray", "viridis", "inferno", "magma", "RdBu_r", "PiYG", "hue")      # colormaps the client knows
 
 
 # --------------------------------------------------------------------------- paths and array references
@@ -147,6 +147,8 @@ class CalibCfg(_Model):
     ht_kv: Annotated[float, Field(gt=0)] | None = None
     scan_step: Annotated[float, Field(ge=0)] = 0.0
     scan_unit: str = "nm"
+    rotation_deg: float | None = None           # detector -> scan axes, from x towards y; omit = unknown
+    flip: bool | None = None                    # detector y axis mirrored (before the rotation); omit = unknown
 
 
 class CorrectionCfg(_Model):
@@ -397,6 +399,33 @@ def data_config(location, options=None) -> dict:
 def url_id(name: str) -> str:
     """A dataset id made from a file name."""
     return re.sub(r"[/?#]+", "_", name) or "data"
+
+
+def with_calib(text: str, values: dict) -> str:
+    """The text of a config with keys of its [calib] table set and every other line as it was. Refuses (ConfigError)
+    what a line-by-line edit cannot do safely."""
+    lines, want = text.splitlines(), tomllib.loads(text)
+    want["calib"] = dict(want.get("calib") or {}, **values)
+    head = next((i for i, line in enumerate(lines) if re.match(r"\s*\[\s*calib\s*\]", line)), None)
+    if head is None:
+        lines += ["", "[calib]"]
+        head = len(lines) - 1
+    for k, v in values.items():
+        end = next((i for i in range(head + 1, len(lines)) if re.match(r"\s*\[", lines[i])), len(lines))
+        at = next((i for i in range(head + 1, end) if re.match(rf"\s*{k}\s*=", lines[i])), None)
+        if at is None:
+            at = max(i for i in range(head, end) if lines[i].strip()) + 1
+            lines.insert(at, "")
+        lines[at] = f"{k} = {_toml_value(v)}"
+    out = "\n".join(lines) + "\n"
+    try:
+        same = json.dumps(tomllib.loads(out), sort_keys=True, default=str) == json.dumps(want, sort_keys=True, default=str)
+    except tomllib.TOMLDecodeError:
+        same = False
+    if not same:
+        raise ConfigError("cannot edit the [calib] table automatically; set there: " +
+                          ", ".join(f"{k} = {_toml_value(v)}" for k, v in values.items()))
+    return out
 
 
 def dump_toml(d: dict) -> str:

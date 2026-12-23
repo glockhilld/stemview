@@ -15,6 +15,7 @@ class Layer:
     symmetric: bool = False
     unit: str = ""
     session: bool = False          # a virtual image somebody kept: may be dropped again
+    range: list | None = None      # display range, for values with fixed limits (angles); None: from the values
     _cache: np.ndarray | None = field(default=None, repr=False)
 
     def array(self):
