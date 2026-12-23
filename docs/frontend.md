@@ -24,7 +24,8 @@ npm --prefix frontend run check      # svelte-check (types)
 | `lib/gl/` | `ImageView.svelte`: WebGL2 image (R32F texture uploaded once, 256x1 colormap texture, vmin / vmax / scale as uniforms, NEAREST sampling) under a Canvas2D overlay with the same zoom / pan transform; `Colorbar.svelte`; `colormaps.ts` |
 | `lib/overlay/draw.ts` | Canvas2D drawing of plugin primitives, DP centre, k axes, detectors, mask, selections; hit testing |
 | `lib/ui/` | design tokens (dark / light), layout with draggable splitters, toolbar groups and popovers, `InfoTables.svelte`, help panel, status pill, perf panel; `shortcuts.ts` |
-| `App.svelte`, `panels/` | state and interaction: the real-space, diffraction and info panels |
+| `App.svelte`, `state.svelte.ts`, `panels/` | state and interaction: the real-space, diffraction and info panels |
+| `calibration.svelte.ts` | the calibration circle on the DP, and the `[calib]` table to copy |
 
 ## Performance targets (client side, network and server time recorded separately)
 

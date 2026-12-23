@@ -50,7 +50,9 @@ evenly spaced frames of a larger one. Its headers are JSON:
   "shape": [ny, nx], "grid": [y0, y1, x0, x1], "sig": [sy, sx], "n_poses": 5, "inpaint": true,
   "calib": {"centre": [cy, cx], "k_per_px": 0.44, "k_unit": "mrad", "ht_kv": 200.0,
             "mrad_per_px": 0.44, "inv_nm_per_px": 0.1754, "scan_step": 0.5, "scan_unit": "nm",
-            "source": {"k_per_px": "config", "ht_kv": "config", "scan_step": "file"}},
+            "rotation_deg": 12.5, "flip": false,
+            "source": {"centre": "config", "k_per_px": "config", "ht_kv": "config", "scan_step": "file",
+                       "rotation_deg": "session", "flip": null}},
   "layers": [{"id": "exx", "name": "εxx", "group": "strain", "cmap": "RdBu_r", "symmetric": true, "unit": "%"}],
   "overlay_groups": [{"id": "fitted disks", "visible": true}, {"id": "bg annulus", "visible": false}],
   "detectors": [{"name": "strain spots", "det": {"kind": "spots", "points": [[y, x], ...], "r": 7}}],
@@ -63,11 +65,13 @@ evenly spaced frames of a larger one. Its headers are JSON:
 * `overlay_groups`: every group a plugin may emit (static or per point), in plugin order, with its default
   visibility. The client makes one toggle per group; a primitive whose group is not listed is shown.
 * `detectors`: virtual-detector presets offered by plugins (the client shows one button each).
-* `calib.source`: where each value comes from: `config`, `file` (metadata of the data file) or `null` (unknown).
+* `calib.source`: where each value comes from: `config`, `file` (metadata of the data file), `session` (set by a client
+  with `calib`) or `null` (unknown; for `centre`: the middle of the detector).
+* `calib.rotation_deg`, `calib.flip`: from detector to scan axes (below, "Centre of mass"); `null` = unknown.
 * `scan_from`: for a stack of frames, what its scan shape was taken from (`option`, `header NAME`, `file name`,
   `assumed square`); `null` when the file has scan axes.
 * `preview`: the data can answer `virtual` requests with `preview` (sparse and mapped data; not chunked HDF5).
-* Session layers (virtual images kept by any client) are appended to `layers` with group `"virtual"`.
+* Session layers (virtual images and CoM maps kept by any client) are appended to `layers` with group `"virtual"`.
 
 ## Overlay primitives
 
@@ -130,12 +134,14 @@ Client messages are JSON text frames.
 | ← server | `hello` | `{"op": "hello", "protocol": 1, "version": "0.4.0", "accept": ["u2"]}` (the accepted types it may send); on a protocol mismatch the server sends `error` instead and closes with code 4001 |
 | client → | `dp` | `{"op": "dp", "rid", "y0", "y1", "x0", "x1", "poses": null \| [k, ...], "inpaint": bool}` (grid rectangle, end-exclusive; clipped to the grid) |
 | ← server | `dp` | header `{"op": "dp", "rid", "y0", "y1", "x0", "x1", "n", "total", "max", "ms", "enc", "nnz"?, "dtype", "result"}`; payload `enc = "sparse"`: `nnz` u32 flat indices then `nnz` values; `"dense"`: `sy*sx` values. Values are `dtype` `"f4"` (float32) or, for a client that accepted it, `"u2"` (uint16): only when every value is a whole number in 0–65535 (DPs without inpainting), so decoding is exact either way. A missing `dtype` means `f4` |
-| client → | `virtual` | `{"op": "virtual", "rid", "det": {...}}` or `"dets": [{...}, ...]` (1–8 detectors, one image each), `"inpaint": bool`, `"preview"?`, `"keep"?`. A new request cancels the running one. `"keep": false`: no session layer is made of the images (default: one each) |
-| ← server | `virtual` | progress frames `{"op": "virtual", "rid", "k": K, "done", "total", "final": false, "shape": [ny, nx], "ranges": [[lo, hi], ...], "names": [...]}` + `K*ny*nx` f32 (rows below `done` are not computed yet); one final frame with `"final": true`, `"layers": [id, ...]` (not with `keep: false`), `"seconds"` and the finished images |
-| ← server | `virtual` (preview) | the only answer to a request with `"preview": true`: `"preview": true, "final": true, "step": s, "names"` and, per image, only every s-th row and column: `ceil(ny/s) * ceil(nx/s)` f32 (`shape` is still the grid). `s` adapts so that a preview takes about 50 ms. The values are exact, but the image is coarse: it is never cached, kept or listed. Send one at a time, the next when the answer is there |
+| client → | `virtual` | `{"op": "virtual", "rid", "det": {...}}` or `"dets": [{...}, ...]` (1–8 detectors, one image each) or `"com": {...}` (below), `"inpaint": bool`, `"preview"?`, `"keep"?`. A new request cancels the running one. `"keep": false`: no session layer is made of the images (default: one each) |
+| ← server | `virtual` | progress frames `{"op": "virtual", "rid", "k": K, "done", "total", "final": false, "shape": [ny, nx], "ranges": [[lo, hi], ...], "names": [...], "display": [{"cmap", "symmetric", "unit", "range"}, ...]}` + `K*ny*nx` f32 (rows below `done` are not computed yet); one final frame with `"final": true`, `"layers": [id, ...]` (not with `keep: false`), `"seconds"` and the finished images |
+| ← server | `virtual` (preview) | the only answer to a request with `"preview": true`: `"preview": true, "final": true, "step": s, "names"` and, per image, only every s-th row and column: `ceil(ny/s) * ceil(nx/s)` f32 (`shape` is still the grid). For `com` with sums that are in memory already the preview is complete (`s` = 1). `s` adapts so that a preview takes about 50 ms. The values are exact, but the image is coarse: it is never cached, kept or listed. Send one at a time, the next when the answer is there |
 | client → | `keep` | `{"op": "keep", "rid", "image": rid}`: make session layers of the finished images of the `virtual` request `image`. Only the last request can be kept, until the next `virtual` request of any kind; otherwise the answer is an `error` |
-| ← server | `kept` | `{"op": "kept", "rid", "layers": [id, ...], "names": [...]}` |
+| ← server | `kept` | `{"op": "kept", "rid", "layers": [id, ...], "names": [...], "display": [...]}` |
 | client → | `drop` | `{"op": "drop", "rid", "layer": id}`: remove a session layer; answered by `{"op": "dropped", "rid", "layer"}` |
+| client → | `calib` | `{"op": "calib", "rid", "set": {...}}`: change calibration values (keys of the config's `[calib]`, `centre` as `[cy, cx]`; `null` = unknown again) for all clients until the server stops. Configs are not written |
+| ← server | `calib` | `{"op": "calib", "rid", "calib": {...}}`: the calibration as in the dataset meta (or an `error`) |
 | client → | `cancel` | `{"op": "cancel"}` cancels the running virtual image |
 | ← server | `error` | `{"op": "error", "rid", "message"}` (`rid` null if the request could not be parsed) |
 
@@ -146,6 +152,33 @@ then shows "ROI: values per pixel only").
 Detectors (`det`): `{"kind": "ring", "cy"?, "cx"?, "r0"?, "r1"}`, `{"kind": "disk", "cy"?, "cx"?, "r1"}` (centre
 defaults to `calib.centre`, `r0` to 0), `{"kind": "rect", "y0", "y1", "x0", "x1"}`, `{"kind": "spots",
 "points": [[y, x], ...], "r"}`; all in detector px.
+
+### Centre of mass
+
+`"com": {"maps": [...], "region": det | null, "pose": 0, "rotation_deg": null, "flip": null, "descan": true, "highpass": 0}`
+in a `virtual` request asks for maps made from the centre of mass (CoM) of every pattern. All fields are optional.
+
+| `maps` | image | unit |
+|---|---|---|
+| `x`, `y` | shift of the CoM | mrad, or px without `k_per_px` |
+| `magnitude`, `direction` | its length and angle (from x towards y; NaN where it is below the noise; `range` = [−180, 180]) | as `x`; ° |
+| `icom` | the potential whose gradient is closest to the shifts, mean 0 | rad (the phase of a thin specimen) with `inv_nm_per_px` and a scan step in a known unit, else a product of units |
+| `dcom` | divergence of the shifts | per scan step |
+
+* `region`: the pixels used, any detector; `null` = a disk of 1.3 × the radius of the bright-field disk (`X-Fit`), or
+  the whole detector when there is none. Single hot and dead pixels of the mean pattern are left out.
+* `pose`: poses have their own centre and drift, so one is used, never their sum.
+* Shifts are measured from `calib.centre`. `descan`: a plane fitted to x and y (offset and movement of the beam over the
+  scan) is subtracted; `icom` always does this.
+* Scan axes = R(`rotation_deg`) · F · detector axes: F negates y if `flip`, R turns from x towards y. `null` = the
+  calibration's value, and if that is unknown, detector axes. `"auto"`: the values of `fit`.
+* `highpass`: `icom` only, the period in scan px that is damped to a half (longer ones more); 0 = off.
+
+The header of every frame then has `"com"`: `{"maps", "region": name, "pose", "rotation_deg", "flip", "descan", "highpass",
+"bad": {"hot", "dead"}, "fit"}`. `fit` is the rotation that leaves the least curl: `{"ok": true, "rotation_deg", "flip",
+"quality", "candidates"}` (`flip: null`: both fit equally well; `rotation_deg` + 180 is always as good) or `{"ok": false,
+"reason", "candidates"}`; `null` in coarse previews. The server keeps the sums of the last regions: another map or
+parameter of the same region does not read the data again.
 
 ## Plugins (server side)
 
