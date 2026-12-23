@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .base import Reader
+from .base import Reader, combine_frames
 
 
 class ArrayReader:
@@ -66,6 +66,15 @@ def check_reader(reader: Reader, dense: np.ndarray, *, seed: int = 0, rtol: floa
         assert acc.shape == (n_sig,) and acc.dtype == np.float64, (r, acc.shape, acc.dtype)
         np.testing.assert_allclose(acc, racc, rtol=rtol, atol=1e-6, err_msg=f"sum_frames{r}")
     rng = np.random.default_rng(seed)
+    frames = np.asarray(dense).reshape(ny, nx, n_sig).astype(np.float64)
+    for y0, x0, pick in ((0, 0, np.ones((ny, nx), bool)), (0, 0, rng.random((ny, nx)) < 0.4),
+                         (-1, nx - 2, rng.random((3, 5)) < 0.7), (0, 0, np.zeros((ny, nx), bool))):
+        at = [(y0 + i, x0 + j) for i, j in np.argwhere(pick) if 0 <= y0 + i < ny and 0 <= x0 + j < nx]
+        for op, ufunc in (("sum", np.add), ("max", np.fmax)):
+            acc, n = combine_frames(reader, pick, y0, x0, op)
+            want = ufunc.reduce([frames[p] for p in at]) if at else np.zeros(n_sig)
+            assert n == len(at) and acc.shape == (n_sig,) and acc.dtype == np.float64, (op, n, len(at))
+            np.testing.assert_allclose(acc, want, rtol=rtol, atol=1e-6, err_msg=f"combine_frames({op}) at {y0}, {x0}")
     w = np.ascontiguousarray(rng.standard_normal((3, n_sig)), np.float32)
     for r, step in [(r, 1) for r in rects] + [(r, s) for r in rects for s in (2, 3) if getattr(reader, "can_step", False)]:
         y0, y1, x0, x1 = r

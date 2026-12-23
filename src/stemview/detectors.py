@@ -6,11 +6,13 @@ import numpy as np
 
 MAX_DETECTORS = 8                       # virtual images per request
 KINDS = {                               # all lengths in detector px
-    "ring": {"required": ["r1"], "optional": {"r0": 0, "cy": "calib.centre", "cx": "calib.centre"}},
+    "ring": {"required": ["r1"], "optional": {"r0": 0, "cy": "calib.centre", "cx": "calib.centre", "a0": 0, "a1": 360}},
     "disk": {"required": ["r1"], "optional": {"cy": "calib.centre", "cx": "calib.centre"}},
     "rect": {"required": ["y0", "y1", "x0", "x1"], "optional": {}},
     "spots": {"required": ["points", "r"], "optional": {}},
+    "combine": {"required": ["parts"], "optional": {}},     # [{"det": {...}, "weight": 1}, ...]: weighted sum of others
 }
+MAX_PARTS = 16
 
 
 def _num(det, key, default=None):
@@ -33,6 +35,8 @@ def normalize_detector(det, ds) -> dict:
                    r1=_num(det, "r1"))
         if kind == "ring":
             out["r0"] = _num(det, "r0", 0)
+            if "a0" in det or "a1" in det:                              # a segment: degrees from x towards y
+                out.update(a0=_num(det, "a0", 0), a1=_num(det, "a1", 360))
         return out
     if kind == "rect":
         return dict(kind=kind, **{k: _num(det, k) for k in ("y0", "y1", "x0", "x1")})
@@ -41,6 +45,14 @@ def normalize_detector(det, ds) -> dict:
         if not isinstance(pts, list) or not all(isinstance(p, (list, tuple)) and len(p) == 2 for p in pts):
             raise ValueError("spots detector needs 'points': a list of [y, x]")
         return dict(kind=kind, points=[[_num({"kind": kind, "p": v}, "p") for v in p] for p in pts], r=_num(det, "r"))
+    if kind == "combine":
+        parts = det.get("parts")
+        if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_PARTS or not all(isinstance(p, dict) for p in parts):
+            raise ValueError(f"combine detector needs 'parts': 1 to {MAX_PARTS} of {{\"det\": {{...}}, \"weight\": 1}}")
+        parts = [dict(det=normalize_detector(p.get("det"), ds), weight=_num(dict(p, kind=kind), "weight", 1)) for p in parts]
+        if any(p["det"]["kind"] == "combine" for p in parts):
+            raise ValueError("combine detectors cannot be nested")
+        return dict(kind=kind, parts=parts)
     raise ValueError(f"unknown detector {kind}")
 
 
@@ -53,7 +65,13 @@ def detector_weight(det, ds):
     if kind in ("ring", "disk"):
         r = np.hypot(yy - det["cy"], xx - det["cx"])
         r0 = det["r0"] if kind == "ring" else 0
-        return ((r >= r0) & (r < det["r1"])).astype(np.float32)
+        w = (r >= r0) & (r < det["r1"])
+        if det.get("a1", 360) - det.get("a0", 0) < 360 and kind == "ring":
+            a = np.degrees(np.arctan2(yy - det["cy"], xx - det["cx"]))
+            w &= (a - det["a0"]) % 360 < (det["a1"] - det["a0"]) % 360
+        return w.astype(np.float32)
+    if kind == "combine":
+        return sum(np.float32(p["weight"]) * detector_weight(p["det"], ds) for p in det["parts"])
     if kind == "rect":
         w = np.zeros((sy, sx), np.float32)
         w[max(int(det["y0"]), 0):int(det["y1"]), max(int(det["x0"]), 0):int(det["x1"])] = 1
@@ -83,7 +101,11 @@ def describe(det, ds):
         s = f"ring {det['r0']:.0f}-{det['r1']:.0f} px"
         if ds.mrad_per_px:
             s += f" ({det['r0'] * ds.mrad_per_px:.0f}-{det['r1'] * ds.mrad_per_px:.0f} mrad)"
-        return s
+        return s + (f", {det['a0']:g} to {det['a1']:g}°" if "a0" in det else "")
+    if k == "combine":
+        def sign(w):
+            return {1: "+", -1: "−"}.get(w, f"{w:+g} × ")
+        return " ".join(f"{sign(p['weight'])}[{describe(p['det'], ds)}]" for p in det["parts"])
     if k == "disk":
         return f"disk r {det['r1']:.0f} px @({det['cy']:.0f},{det['cx']:.0f})"
     if k == "rect":

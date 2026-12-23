@@ -185,6 +185,7 @@ class HDF5Reader:
     def _use(self, r: FrameReader):
         """Let `r` answer the Reader methods."""
         self.sum_frames, self.virtual_rows, self.warmup = r.sum_frames, r.virtual_rows, r.warmup
+        self.combine_frames = r.combine_frames
         self.can_step = self.metadata["mapped"] = r.can_step
 
     def _map(self):
@@ -268,6 +269,19 @@ class HDF5Reader:
         if self._sig_swapped:
             acc = acc.T
         return np.ascontiguousarray(acc).reshape(self.n_sig), (b - a) * (d - c)
+
+    def combine_frames(self, pick, y0, x0, op="sum"):
+        a, b, c, d = self._clip(y0, y0 + pick.shape[0], x0, x0 + pick.shape[1])
+        out, n = np.zeros(self.n_sig), 0
+        for ya, yb, xa, xb in self._tiles(a, b, c, d, self.n_sig * self.dtype.itemsize) if a < b and c < d else ():
+            here = pick[ya - y0:yb - y0, xa - x0:xb - x0]
+            if not here.any():
+                continue
+            order = tuple(self.axes.index(t) for t in CANONICAL)
+            f = self._read(ya, yb, xa, xb).transpose(order)[here].reshape(-1, self.n_sig)
+            v = f.sum(0, dtype=np.float64) if op == "sum" else np.fmax.reduce(f, 0).astype(np.float64)
+            out, n = (v if not n else out + v if op == "sum" else np.fmax(out, v)), n + len(f)
+        return out, n
 
     def virtual_rows(self, weights, y0, y1, x0, x1, out):
         a, b, c, d = self._clip(y0, y1, x0, x1)

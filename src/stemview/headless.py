@@ -28,7 +28,7 @@ from .errors import ConfigError
 from .plugins import available_plugins, plugin_class
 from .protocol import PROTOCOL, jsonable
 from .readers import available_readers
-from .render import CMAPS, SCALES, to_rgb, write_png
+from .render import CMAPS, SCALES, spectrum, to_rgb, write_png
 
 log = logging.getLogger("stemview")
 
@@ -146,24 +146,57 @@ def stats(a) -> dict:
     return out
 
 
-def dp(ds: Dataset, y: int, x: int, h: int = 1, w: int = 1, poses=None, inpaint: bool = True):
-    """Diffraction pattern of grid pixel (y, x), or the sum over the h x w rectangle starting there:
-    ((sy, sx) float32, info). `info["result"]` holds the plugins' tables / primitives for that pixel or region."""
+def dp(ds: Dataset, y: int | None = None, x: int | None = None, h: int | None = None, w: int | None = None, poses=None,
+       inpaint: bool = True, where=None, maximum: bool = False):
+    """Diffraction pattern of grid pixel (y, x), or the sum over the h x w rectangle starting there (without y and x: the
+    whole scan): ((sy, sx) float32, info). `info["result"]` holds the plugins' tables / primitives for that pixel or
+    region.
+
+    `where`: only the positions marked in a bool map, or (layer id, lo, hi): where lo <= layer <= hi. `maximum`: per
+    pixel the largest value of any single raw frame instead of the sum."""
     ny, nx = ds.shape
+    if (y is None) != (x is None):
+        raise ConfigError("give both y and x, or none of them for the whole scan")
+    if y is None:
+        y, x, h, w = 0, 0, h or ny, w or nx
+    h, w = 1 if h is None else h, 1 if w is None else w
     if h < 1 or w < 1 or not (0 <= y and y + h <= ny and 0 <= x and x + w <= nx):
         raise ConfigError(f"{ds.id}: y {y}:{y + h}, x {x}:{x + w} is outside the grid (ny, nx) = ({ny}, {nx})")
     if poses is not None:
         bad = [k for k in poses if not 0 <= k < ds.n_poses]
         if bad:
             raise ConfigError(f"{ds.id}: no pose {bad[0]} (the dataset has {ds.n_poses}: 0..{ds.n_poses - 1})")
+    said, pick = {}, np.ones((h, w), bool)
+    if where is not None:
+        if isinstance(where, (tuple, list)):
+            said = dict(zip(("layer", "lo", "hi"), where))
+            a, _ = layer(ds, said["layer"])
+            where = (a >= said["lo"]) & (a <= said["hi"])
+        if np.shape(where) != ds.shape:
+            raise ConfigError(f"{ds.id}: the map for `where` has shape {np.shape(where)}, the grid is {ds.shape}")
+        pick = np.asarray(where, bool)[y:y + h, x:x + w]
+        said["positions"] = int(pick.sum())
     t0 = time.perf_counter()
-    img, n = ds.dp(y, y + h, x, x + w, poses, inpaint)
+    if where is None and not maximum:
+        img, n = ds.dp(y, y + h, x, x + w, poses, inpaint)
+    else:
+        img, n = ds.dp_where(pick, y, x, poses, inpaint, "max" if maximum else "sum")
     iy, ix = np.unravel_index(int(np.argmax(img)), img.shape)
-    info = dict(dataset=ds.id, kind="dp", rect=dict(y0=y, y1=y + h, x0=x, x1=x + w), frames=int(n),
-                poses=list(poses) if poses is not None else None, inpaint=bool(inpaint and ds.correction.has_inpaint),
-                stats=stats(img), argmax=[int(iy), int(ix)], centre=list(ds.calib.centre),
-                seconds=round(time.perf_counter() - t0, 3), result=ds.result(y, y + h, x, x + w))
+    info = dict(dataset=ds.id, kind="dp", rect=dict(y0=y, y1=y + h, x0=x, x1=x + w), where=said or None,
+                reduce="max" if maximum else "sum", frames=int(n), poses=list(poses) if poses is not None else None,
+                inpaint=bool(inpaint and not maximum and ds.correction.has_inpaint), stats=stats(img),
+                argmax=[int(iy), int(ix)], centre=list(ds.calib.centre), seconds=round(time.perf_counter() - t0, 3),
+                result=None if where is not None else ds.result(y, y + h, x, x + w))
     return img, jsonable(info)
+
+
+def fft(ds: Dataset, img) -> tuple[np.ndarray, dict]:
+    """Spectra (render.spectrum) of one map or a stack of maps, and their axes: zero frequency at pixel `zero`, `per_px`
+    (y, x) in `unit`."""
+    ny, nx = np.shape(img)[-2:]
+    step, unit = (ds.calib.scan_step, ds.calib.scan_unit) if ds.calib.scan_step else (1, "px")
+    out = np.stack([spectrum(a) for a in img]) if np.ndim(img) == 3 else spectrum(img)
+    return out, dict(zero=[ny // 2, nx // 2], per_px=[1 / (ny * step), 1 / (nx * step)], unit=f"1/{unit}")
 
 
 def layer(ds: Dataset, lid: str):

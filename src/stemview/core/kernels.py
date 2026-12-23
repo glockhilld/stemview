@@ -166,3 +166,43 @@ def dense_sum(buf, first, stride, frames, swap, acc):
     n, nt = len(frames), len(acc)
     for t in numba.prange(nt):
         dense_sum_serial(buf, first, stride, frames[t * n // nt:(t + 1) * n // nt], swap, acc[t])
+
+
+# --------------------------------------------------------------------------- maximum over frames
+@numba.njit(parallel=True, nogil=True, cache=True)
+def dense_max(buf, first, stride, frames, swap, acc):
+    """Raises the rows of `acc` (T, n_sig), float64, to the values of an equal share of the frames each; NaN never wins."""
+    n, nt = len(frames), len(acc)
+    for t in numba.prange(nt):
+        top = acc[t]
+        for i in range(t * n // nt, (t + 1) * n // nt):
+            o = first + frames[i] * stride
+            for p in range(len(top)):
+                v = np.float64(_swapped(buf[o + p], swap)) if swap else np.float64(buf[o + p])
+                if v > top[p]:
+                    top[p] = v
+
+
+@numba.njit(parallel=True, nogil=True, cache=True)
+def csr_combine(ptr, idx, val, base, n_sig, frames, largest, acc):
+    """Adds the frames to the rows of `acc` (T, n_sig), float64, or (`largest`) raises them to the frames' values; a pixel
+    may be listed several times in a frame. Events outside [0, n_sig) are skipped."""
+    n, nt = len(frames), len(acc)
+    for t in numba.prange(nt):
+        out, one = acc[t], np.zeros(n_sig if largest else 0, np.float64)
+        for i in range(t * n // nt, (t + 1) * n // nt):
+            a, b = ptr[frames[i]] - base, ptr[frames[i] + 1] - base
+            for q in range(a, b):
+                p = idx[q]
+                if 0 <= p < n_sig:
+                    if largest:
+                        one[p] += val[q]
+                    else:
+                        out[p] += val[q]
+            if largest:
+                for q in range(a, b):
+                    p = idx[q]
+                    if 0 <= p < n_sig:
+                        if one[p] > out[p]:
+                            out[p] = one[p]
+                        one[p] = 0

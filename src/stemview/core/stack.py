@@ -17,6 +17,7 @@ import time
 
 import numpy as np
 
+from ..readers.base import combine_frames
 from .correction import Correction
 
 
@@ -103,15 +104,26 @@ class Stack:
 
     def dp(self, gy0, gy1, gx0, gx1, poses=None, inpaint=True):
         """Sum over the grid rectangle and the poses of corrected, frame-0 aligned frames: (float32 (sy, sx), n)."""
-        poses = range(self.n_poses) if poses is None else poses
+        return self._combine(lambda k: self.readers[k].sum_frames(*self.pose_rect(k, gy0, gy1, gx0, gx1)), poses, inpaint)
+
+    def dp_where(self, pick, gy0=0, gx0=0, poses=None, inpaint=True, op="sum"):
+        """dp() over the grid positions marked in `pick`, a bool array with its corner at (gy0, gx0). op="max": pixel by
+        pixel the largest value in any single frame, raw (no inpainting), poses aligned."""
+        def frames(k):
+            y0, _, x0, _ = self.pose_rect(k, gy0, gy0, gx0, gx0)
+            return combine_frames(self.readers[k], pick, y0, x0, op)
+        return self._combine(frames, poses, inpaint and op == "sum", np.add if op == "sum" else np.maximum)
+
+    def _combine(self, frames, poses, inpaint, ufunc=np.add):
         out = np.zeros(self.sig_shape, np.float64); n = 0
-        for k in poses:
-            acc, nk = self.readers[k].sum_frames(*self.pose_rect(k, gy0, gy1, gx0, gx1))
+        for k in range(self.n_poses) if poses is None else poses:
+            acc, nk = frames(k)
             if nk == 0:
                 continue
             if inpaint:
                 acc = self.correction.inpaint(acc)
-            out += self.to_frame0(acc.reshape(self.sig_shape), k); n += nk
+            acc = self.to_frame0(acc.reshape(self.sig_shape), k)
+            out, n = (ufunc(out, acc) if n else acc.astype(np.float64)), n + nk
         return out.astype(np.float32), n
 
     def pose_sums(self):

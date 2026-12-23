@@ -61,7 +61,10 @@ def com_request(req, ds) -> ComRequest:
         raise ValueError("com descan and flip must be true or false")
     if isinstance(r.pose, bool) or not isinstance(r.pose, int) or not 0 <= r.pose < ds.n_poses:
         raise ValueError(f"no pose {r.pose!r} (the dataset has {ds.n_poses}: 0..{ds.n_poses - 1})")
-    return replace(r, maps=tuple(names), region=None if r.region is None else normalize_detector(r.region, ds))
+    region = None if r.region is None else normalize_detector(r.region, ds)
+    if region and region["kind"] == "combine":
+        raise ValueError("a com region is one detector, not a combination")
+    return replace(r, maps=tuple(names), region=region)
 
 
 # --------------------------------------------------------------------------- vector fields: (2, ny, nx) = (x, y)

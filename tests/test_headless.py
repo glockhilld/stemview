@@ -74,7 +74,7 @@ def test_schema(capsys):
     code, out, _ = run(capsys, "schema")
     assert code == 0
     assert {"source", "calib", "layer", "plugin"} <= set(out["config"]["properties"])
-    assert "spot_strain" in out["plugins"] and set(out["detectors"]) == {"ring", "disk", "rect", "spots"}
+    assert "spot_strain" in out["plugins"] and set(out["detectors"]) == {"ring", "disk", "rect", "spots", "combine"}
 
 
 def test_dp_pixel_and_region(data, capsys, tmp_path):

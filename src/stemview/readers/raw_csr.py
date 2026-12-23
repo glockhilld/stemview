@@ -23,9 +23,10 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
+import numba
 import numpy as np
 
-from ..core.kernels import KERNEL_LOCK, csr_virtual_1, csr_virtual_k, scan_frames
+from ..core.kernels import KERNEL_LOCK, csr_combine, csr_virtual_1, csr_virtual_k, scan_frames
 
 _WARM = set()                           # kernel signatures compiled by warmup()
 
@@ -121,6 +122,23 @@ class RawCSRReader:
             acc += cnt
         return acc, (b - a) * (d - c)
 
+    def combine_frames(self, pick, y0, x0, op="sum"):
+        frames = scan_frames(self.nav_shape, y0, y0 + pick.shape[0], x0, x0 + pick.shape[1])[pick]
+        frames = frames[frames >= 0]
+        acc = np.zeros((min(numba.get_num_threads(), max(len(frames), 1)), self.n_sig))
+        if len(frames):
+            idx, val, base = self._events(frames)
+            with KERNEL_LOCK:
+                csr_combine(self.ptr, idx, val, base, self.n_sig, frames, op == "max", acc)
+        return acc.sum(0) if op == "sum" else acc.max(0), len(frames)
+
+    def _events(self, frames):
+        """(indices, values, number of the first event) that the kernels need for these frames."""
+        if not self._convert:
+            return self.idx, self.val, 0
+        base, hi = int(self.ptr[frames.min()]), int(self.ptr[frames.max() + 1])     # only these, in a dtype numba can read
+        return self.idx[base:hi].astype(self._kidx), self.val[base:hi].astype(self._kval), base
+
     def virtual_rows(self, weights, y0, y1, x0, x1, out, step=1):
         if weights.ndim != 2 or weights.shape[1] != self.n_sig:
             raise ValueError(f"weights must have shape (K, {self.n_sig}), got {weights.shape}")
@@ -128,13 +146,9 @@ class RawCSRReader:
         if out.shape != (len(weights), *rows.shape) or out.dtype != np.float32:
             raise ValueError(f"out must be float32 of shape {(len(weights), *rows.shape)}, got {out.dtype} {out.shape}")
         frames = rows.ravel()
-        idx, val, base = self.idx, self.val, 0
-        if self._convert:                       # only this block's events, in a dtype numba can read
-            inside = frames[frames >= 0]
-            if not len(inside):
-                return
-            base, hi = int(self.ptr[inside.min()]), int(self.ptr[inside.max() + 1])
-            idx, val = self.idx[base:hi].astype(self._kidx), self.val[base:hi].astype(self._kval)
+        if not (frames >= 0).any():
+            return
+        idx, val, base = self._events(frames[frames >= 0])
         res = np.empty((len(weights), len(frames)), np.float32)
         self._kernel(self.ptr, idx, val, base, self.n_sig, frames, np.asarray(weights, np.float32), res)
         out += res.reshape(out.shape)
