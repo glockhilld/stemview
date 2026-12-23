@@ -22,7 +22,7 @@ import type {
   DatasetSocket as DatasetSocketApi, DatasetSocketCtor, DpFrame, DpQuery, Histogram, SocketHandlers,
   SocketState, SocketStatus, VirtualFrame,
 } from "./contracts";
-import type { DatasetMeta, Detector, DpHeader, ErrorHeader, HelloHeader, VirtualHeader } from "./protocol";
+import type { CalibValues, ComRequest, DatasetMeta, Detector, DpHeader, ErrorHeader, HelloHeader, VirtualHeader } from "./protocol";
 import { CLOSE_PROTOCOL, DP_ACCEPT, PROTOCOL } from "./protocol";
 import { decoder as sharedDecoder, wsUrl, type Decoder } from "./api";
 import { peekHeader, type DecodedDp, type DecodedVirtual } from "./decode";
@@ -56,7 +56,7 @@ interface Req {
 
 interface VirtualJob { rid: number; msg: string; sent: boolean; preview: boolean }
 
-const NOOP: SocketHandlers = { status() {}, dp() {}, virtual() {}, kept() {}, error() {} };
+const NOOP: SocketHandlers = { status() {}, dp() {}, virtual() {}, kept() {}, calib() {}, error() {} };
 
 export class DatasetSocket implements DatasetSocketApi {
   private handlers: SocketHandlers;
@@ -83,7 +83,7 @@ export class DatasetSocket implements DatasetSocketApi {
   private decoding = new Map<string, Req>();
   private prefetchList: DpQuery[] = [];
   private virt: VirtualJob | null = null;
-  private keepRid: number | null = null;            // the keep request that waits for its answer
+  private asked = new Set<number>();                // keep and calib requests whose errors are reported
   private nextPreview: VirtualJob | null = null;    // waits for the preview in flight
   private virtGen = 0;                    // bumped by every new / cancelled / failed virtual job
 
@@ -209,8 +209,8 @@ export class DatasetSocket implements DatasetSocketApi {
 
   // ---------------------------------------------------------------- virtual images
 
-  requestVirtual(dets: Detector[], inpaint: boolean): number {
-    const job = this.virtualJob(dets, inpaint, false);
+  requestVirtual(what: Detector[] | ComRequest, inpaint: boolean): number {
+    const job = this.virtualJob(what, inpaint, false);
     this.virtGen++;
     this.nextPreview = null;
     if (this.closed) return job.rid;
@@ -219,8 +219,8 @@ export class DatasetSocket implements DatasetSocketApi {
     return job.rid;
   }
 
-  requestPreview(dets: Detector[], inpaint: boolean): number {
-    const job = this.virtualJob(dets, inpaint, true);
+  requestPreview(what: Detector[] | ComRequest, inpaint: boolean): number {
+    const job = this.virtualJob(what, inpaint, true);
     if (this.closed) return job.rid;
     if (this.virt?.preview && this.virt.sent) {
       this.nextPreview = job;
@@ -232,13 +232,13 @@ export class DatasetSocket implements DatasetSocketApi {
     return job.rid;
   }
 
-  private virtualJob(dets: Detector[], inpaint: boolean, preview: boolean): VirtualJob {
-    if (!Array.isArray(dets) || dets.length < 1 || dets.length > MAX_DETECTORS) {
-      throw new RangeError(`a virtual image needs 1 to ${MAX_DETECTORS} detectors, got ${dets?.length}`);
+  private virtualJob(what: Detector[] | ComRequest, inpaint: boolean, preview: boolean): VirtualJob {
+    if (Array.isArray(what) && (what.length < 1 || what.length > MAX_DETECTORS)) {
+      throw new RangeError(`a virtual image needs 1 to ${MAX_DETECTORS} detectors, got ${what.length}`);
     }
-    const rid = ++this.rid;
+    const rid = ++this.rid, weights = Array.isArray(what) ? { dets: what } : { com: what };
     return { rid, preview, sent: false,
-             msg: JSON.stringify({ op: "virtual", rid, dets, inpaint, keep: false, ...(preview ? { preview } : {}) }) };
+             msg: JSON.stringify({ op: "virtual", rid, ...weights, inpaint, keep: false, ...(preview ? { preview } : {}) }) };
   }
 
   cancelVirtual(): void {
@@ -249,8 +249,19 @@ export class DatasetSocket implements DatasetSocketApi {
   }
 
   keep(image: number): number {
+    return this.ask({ op: "keep", image });
+  }
+
+  setCalib(values: CalibValues): void {
+    this.ask({ op: "calib", set: values });
+  }
+
+  private ask(msg: { op: string; [k: string]: unknown }): number {
     const rid = ++this.rid;
-    if (this.open) this.ws!.send(JSON.stringify({ op: "keep", rid: (this.keepRid = rid), image }));
+    if (this.open) {
+      this.asked.add(rid);
+      this.ws!.send(JSON.stringify({ ...msg, rid }));
+    }
     return rid;
   }
 
@@ -318,6 +329,7 @@ export class DatasetSocket implements DatasetSocketApi {
   private onClose(code: number, reason: string): void {
     this.ws = null;
     this.open = false;
+    this.asked.clear();
     const lost = this.inflight;                           // its answer will never come: ask again later
     this.inflight = null;
     if (lost && lost.seq === 0) this.prefetchList.unshift(lost.q);
@@ -355,7 +367,8 @@ export class DatasetSocket implements DatasetSocketApi {
       case "error": return this.onError(hdr);
       case "dp": return this.onDp(hdr, buf, received);
       case "virtual": return this.onVirtual(hdr, buf);
-      case "kept": return this.handlers.kept(hdr);
+      case "kept": this.asked.delete(hdr.rid); return this.handlers.kept(hdr);
+      case "calib": this.asked.delete(hdr.rid); return this.handlers.calib(hdr);
     }
   }
 
@@ -388,8 +401,7 @@ export class DatasetSocket implements DatasetSocketApi {
       this.virt = this.nextPreview = null;
       this.virtGen++;
       route = true;
-    } else if (rid != null && rid === this.keepRid) {
-      this.keepRid = null;
+    } else if (rid != null && this.asked.delete(rid)) {
       route = true;
     } else {
       route = rid == null;                                // else: an error of a superseded request

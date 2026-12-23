@@ -13,13 +13,17 @@ import type {
   DetectorInfo, Display, DpFrame, DpQuery, Histogram, ImageData2D, LayerImage, PointerPos, Scale, SocketHandlers, SocketStatus,
   VirtualFrame, ViewHash, ViewInfo,
 } from "./lib/contracts";
-import type { DatasetMeta, Detector, DetectorPreset, DpHeader, ErrorHeader, KeptHeader, Key, KUnit, LayerInfo, Prim, Rect, Table } from "./lib/protocol";
+import type {
+  Calib, CalibValues, ComInfo, ComMap, ComRequest, DatasetMeta, Detector, DetectorPreset, DpHeader, ErrorHeader, KeptHeader, Key,
+  KUnit, LayerInfo, MapDisplay, Prim, Rect, RotationFit, Table,
+} from "./lib/protocol";
 import type { DrawStats } from "./lib/gl/renderer";
 import type { PillState } from "./lib/ui/StatusPill.svelte";
 import { keyAt, sameKey, withDetectorDefaults } from "./lib/overlay/draw";
 import { availableUnits, defaultUnit, detectorText, fmt, kfmt, resolveK } from "./lib/units";
 import { histogram, percentile } from "./lib/histogram";
 import { perf } from "./lib/perf";
+import { CalibTool } from "./calibration.svelte";
 
 // ------------------------------------------------------------------ types
 
@@ -28,8 +32,9 @@ export interface SocketLike {
   requestDp(q: DpQuery): void;
   prefetch(qs: DpQuery[]): void;
   cancelDp(): void;
-  requestVirtual(dets: Detector[], inpaint: boolean): number;
-  requestPreview(dets: Detector[], inpaint: boolean): number;
+  requestVirtual(what: Detector[] | ComRequest, inpaint: boolean): number;
+  requestPreview(what: Detector[] | ComRequest, inpaint: boolean): number;
+  setCalib(values: CalibValues): void;
   cancelVirtual(): void;
   keep(image: number): number;
   drop(layer: string): void;
@@ -61,10 +66,16 @@ export interface MapImage extends ImageData2D { range: [number, number]; hist?: 
 export interface LayerDisp { cmap: string; vmin: number; vmax: number }
 /** The DP on screen: a frame (hdr) or the PACBED (hdr null). */
 export interface ShownDp { image: ImageData2D; hist: Histogram; hdr: DpHeader | null }
+/** What is computed from the detector's pixels: their sum, or a map of the pattern's centre of mass in them. */
+export type Quantity = "sum" | ComMap;
+interface Live {
+  name: string; state: "preview" | "partial" | "exact"; rid: number | null; display: MapDisplay; com?: ComInfo;
+}
 interface Pix { y: number; x: number }
 
 export const VIRTUAL_LIVE = "__virtual";        // layer id of the current detector's virtual image (not kept yet)
 const VIRTUAL_GROUP = "virtual";
+const COUNTS: MapDisplay = { cmap: "gray", symmetric: false, unit: "counts", range: null };
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const pix = (p: { x: number; y: number }): Pix => ({ y: Math.floor(p.y), x: Math.floor(p.x) });
@@ -75,7 +86,7 @@ const isAbort = (e: unknown) => e instanceof DOMException && e.name === "AbortEr
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Layer display defaults: the server's 0.5-99.5 % range, symmetric about 0 for symmetric layers. */
-export function defaultDisp(meta: LayerInfo | undefined, range: [number, number]): LayerDisp {
+export function defaultDisp(meta: LayerInfo | MapDisplay | undefined, range: [number, number]): LayerDisp {
   const cmap = meta?.cmap ?? "gray";
   let [lo, hi] = range;
   if (!Number.isFinite(lo)) lo = 0;
@@ -99,6 +110,10 @@ export function neighbours(s: Rect, shape: [number, number]): Rect[] {
   }
   return out;
 }
+
+/** `deg` + `by`, in (-180, 180]. */
+export const turned = (deg: number, by: number) => +(180 - ((((180 - deg - by) % 360) + 360) % 360)).toFixed(2);
+const pickDisplay = ({ cmap, symmetric, unit }: MapDisplay) => ({ cmap, symmetric, unit });
 
 // ------------------------------------------------------------------ the viewer
 
@@ -152,12 +167,19 @@ export class Viewer {
   // virtual detector
   tool = $state<Tool>("none");
   det = $state.raw<Detector | null>(null);
+  quantity = $state<Quantity>("sum");
+  /** Options of the CoM maps; rotation and flip belong to the calibration. */
+  com = $state({ descan: true, highpass: 0, pose: 0 });
+  /** The rotation that fits the CoM of this dataset, from the last exact map. */
+  rotationFit = $state.raw<RotationFit | null>(null);
+  /** The open calibration tool. */
+  cal = $state.raw<CalibTool | null>(null);
   /** The job being computed. `shown`: its image was shown (it is not again once the user picked another map);
    *  `over`: rows not computed yet keep the pixels of the preview shown before. */
   virt = $state.raw<{ rid: number; preview: boolean; shown: boolean; over: boolean } | null>(null);
   /** What the map VIRTUAL_LIVE holds: a coarse preview, an image being computed, or the finished one.
    *  `rid`: its request, null once the connection that computed it is gone (the server cannot keep it then). */
-  live = $state.raw<{ name: string; state: "preview" | "partial" | "exact"; rid: number | null } | null>(null);
+  live = $state.raw<Live | null>(null);
   /** A keep request on its way: the image it is about. */
   private keeping = $state.raw<{ rid: number; image: MapImage; disp: LayerDisp } | null>(null);
   /** What the server made of the mean pattern: frames summed, bright-field disk, detector presets. */
@@ -180,7 +202,7 @@ export class Viewer {
   private roiMove = false;
   private vdDrag: { r?: number; p?: PointerPos; moved?: boolean } | null = null;
   private livePrev: string | null = null;            // layer shown before the live image
-  private liveDet: Detector | null = null;           // detector of the live image (the tool may be off by now)
+  private liveOf: Detector[] | ComRequest | null = null;   // what the live image is of (the tool may be off by now)
   private previewT = new Map<number, number>();      // rid -> performance.now() of the drag event
   private hoverT = 0;                                // performance.now() of the hover that issued the request
   private reqLag = 0;                                // hover -> requestDp (ms) of the latest request
@@ -213,15 +235,16 @@ export class Viewer {
   });
 
   /** Metadata of the shown layer (mapLayer): readout, colorbar and display controls follow what is drawn. */
-  layerMeta = $derived<LayerInfo | undefined>(this.layerList.find((l) => l.id === this.mapLayer));
+  layerMeta = $derived<LayerInfo | undefined>(this.mapLayer !== VIRTUAL_LIVE ? this.layerList.find((l) => l.id === this.mapLayer)
+    : this.live ? { id: VIRTUAL_LIVE, name: this.live.name, group: "", ...pickDisplay(this.live.display) } : undefined);
   canKeep = $derived(this.live?.state === "exact" && this.live.rid != null && !this.virt && !this.keeping && this.status.state === "live");
-  mapName = $derived(this.mapLayer === VIRTUAL_LIVE ? this.live?.name ?? "virtual image" : this.layerMeta?.name ?? this.mapLayer ?? "");
+  mapName = $derived(this.layerMeta?.name ?? (this.mapLayer === VIRTUAL_LIVE ? "virtual image" : this.mapLayer ?? ""));
   /** The mean pattern: the whole scan, or how much of it. */
   pacbedName = $derived.by(() => {
     const f = this.auto?.frames;
     return f && f[0] < f[1] ? `mean DP (${f[0]} of ${f[1]} frames)` : "PACBED (whole scan)";
   });
-  mapUnit = $derived(this.mapLayer === VIRTUAL_LIVE ? "counts" : this.layerMeta?.unit ?? "");
+  mapUnit = $derived(this.layerMeta?.unit ?? "");
 
   dsSummary = $derived.by(() => {
     const ds = this.ds;
@@ -250,8 +273,8 @@ export class Viewer {
   /** Virtual detector parameters in the k unit (the preset's name is on its button). */
   vdText = $derived.by(() => {
     const d = this.det;
-    if (!d || !this.ds) return this.tool !== "none" ? "drag on the DP" : "";
-    return detectorText(d, this.ds.calib, this.kUnit);
+    if (d && this.ds) return detectorText(d, this.ds.calib, this.kUnit);
+    return this.tool !== "none" ? "drag on the DP" : this.quantity !== "sum" ? this.live?.com?.region ?? "" : "";
   });
   /** Detector and job status for the DP readout line (shown while the pointer is not reading k there). */
   vdLine = $derived.by(() => {
@@ -338,7 +361,9 @@ export class Viewer {
     this.staticPrims = [];
     this.hoverKey = null;
     this.error = null;
-    this.virt = this.live = this.auto = null;
+    this.virt = this.live = this.auto = this.rotationFit = this.cal = null;
+    this.quantity = "sum";
+    this.com = { descan: true, highpass: 0, pose: 0 };
     this.livePrev = this.keeping = null;
     this.previewT.clear();
     this.vdProg = "";
@@ -356,6 +381,7 @@ export class Viewer {
       dp: (f) => { if (gen === this.gen) this.onDp(f); },
       virtual: (f) => { if (gen === this.gen) this.onVirtual(f); },
       kept: (h) => { if (gen === this.gen) this.onKept(h); },
+      calib: (h) => { if (gen === this.gen) this.onCalib(h.calib); },
       error: (e) => { if (gen === this.gen) this.onError(e); },
     });
 
@@ -401,7 +427,7 @@ export class Viewer {
     if (s.state !== "live") {
       this.keeping = null;
       if (this.live) this.live = { ...this.live, rid: null };
-    } else if (this.live?.rid === null && !this.virt) this.compute(this.liveDet);
+    } else if (this.live?.rid === null && !this.virt) this.compute(this.liveOf);
   }
 
   private fail(what: string, e: unknown) {
@@ -692,7 +718,7 @@ export class Viewer {
   setInpaint(on: boolean): void {
     this.inpaint = on;
     this.requestDP();
-    if (this.live || this.virt) this.compute(this.liveDet);
+    if (this.live || this.virt) this.compute(this.liveOf);
   }
 
   private onDp(f: DpFrame): void {
@@ -763,6 +789,7 @@ export class Viewer {
 
   /** Picks a detector; one that is complete at once (ring default, preset) is computed right away. */
   setTool(t: Tool): void {
+    this.cal = null;
     this.tool = t;
     this.vdDrag = null;
     const preset = t.startsWith("preset:") ? this.presets[+t.slice(7)] : null;
@@ -780,7 +807,62 @@ export class Viewer {
     return p && this.ds ? detectorText(withDetectorDefaults(p.det, this.centre), this.ds.calib, this.kUnit) : "";
   }
 
+  /** Sum or CoM map of the chosen detector; without one, CoM takes a little more than the bright-field disk. */
+  setQuantity(q: Quantity): void {
+    // a ready-made detector on the bright-field disk ends at its edge, where the signal of the CoM is
+    if (this.quantity === "sum" && this.preset && this.auto?.detectors.includes(this.preset)) { this.tool = "none"; this.det = null; }
+    this.quantity = q;
+    this.compute();
+  }
+
+  /** What the tool and the quantity stand for, null while there is nothing to compute. */
+  private request(change: Partial<ComRequest> = {}): Detector[] | ComRequest | null {
+    if (this.quantity === "sum") return this.det && [this.det];
+    return { maps: [this.quantity], region: $state.snapshot(this.det) as Detector | null, ...this.com, ...change };
+  }
+
+  /** CoM options. `done` false: a slider still moves (previews need no new data once a map was computed). */
+  setCom(patch: Partial<Viewer["com"]>, done = true): void {
+    Object.assign(this.com, patch);
+    if (done) this.compute(); else this.preview();
+  }
+
+  /** Rotation / flip from detector to scan axes: a part of the calibration. */
+  setRotation(values: Pick<CalibValues, "rotation_deg" | "flip">, done = true): void {
+    if (done) this.socket?.setCalib(values);
+    else this.preview(values);
+  }
+
+  turned = (deg: number, by = 180): number => turned(deg, by);
+
+  /** Takes over the fitted rotation (`turn`: 180 to swap the sign of the potential). */
+  useFit(turn = 0): void {
+    const f = this.rotationFit;
+    if (f?.ok) this.setRotation({ rotation_deg: turned(f.rotation_deg, turn), ...(f.flip === null ? {} : { flip: f.flip }) });
+  }
+
+  openCalib(on: boolean): void {
+    if (on && this.tool !== "none") this.setTool("none");
+    this.cal = on && this.ds ? new CalibTool(this.ds.calib, this.auto?.fit, this.sig) : null;
+  }
+
+  applyCalib(): void {
+    if (this.cal) this.socket?.setCalib(this.cal.values());
+  }
+
+  /** The server's calibration changed: units, the ring's centre and the CoM on screen follow. */
+  private onCalib(calib: Calib): void {
+    const ds = this.ds!, had = this.units.length;
+    this.error = null;
+    this.ds = { ...ds, calib };
+    this.datasets = this.datasets.map((d) => (d === ds ? this.ds! : d));
+    if (this.units.length > had || !(this.units as string[]).includes(this.kUnit)) this.kUnit = defaultUnit(calib, this.kPref);
+    if (this.tool === "ring" && this.det?.kind === "ring") this.det = { ...this.det, cy: calib.centre[0], cx: calib.centre[1] };
+    if (this.quantity !== "sum" || this.tool === "ring") this.compute();
+  }
+
   vdDown(p: PointerPos): void {
+    if (this.cal) { this.cal.down(p.y - 0.5, p.x - 0.5, this.views.dp?.viewInfo().px(8) ?? 0); return; }
     const t = this.tool;
     if (t === "none" || t.startsWith("preset:")) return;
     const [cy, cx] = this.centre;
@@ -789,6 +871,7 @@ export class Viewer {
   }
 
   vdMove(p: PointerPos): void {
+    if (this.cal) { this.cal.move(p.y - 0.5, p.x - 0.5); return; }
     const t = this.tool, d = this.vdDrag;
     if (!d) return;
     const [cy, cx] = this.centre;
@@ -810,26 +893,35 @@ export class Viewer {
   /** The end of a drag (p) or of a click (null: nothing changed): the exact image follows the last preview. */
   vdUp(p: PointerPos | null): void {
     if (p) this.vdMove(p);
+    this.cal?.up();
     const moved = this.vdDrag?.moved;
     this.vdDrag = null;
     if (moved) this.compute();
   }
 
-  /** Computes the virtual image of the detector (a new job cancels the running one). */
-  compute(det: Detector | null = this.det): void {
-    if (!det || !this.socket) return;
+  /** Computes the image of the detector or the CoM map (a new job cancels the running one). */
+  compute(what: Detector[] | ComRequest | null = this.request()): void {
+    if (!what || !this.socket) return;
     const over = this.live?.state === "preview";
-    this.liveDet = det;
-    this.startVirtual(this.socket.requestVirtual([det], this.inpaint), false, over);
+    this.liveOf = what;
+    this.startVirtual(this.socket.requestVirtual(what, this.inpaint), false, over);
     this.vdProg = "starting…";
     this.vdProgress = 0;
   }
 
-  /** A coarse image of a detector being dragged, if the data can deliver it. */
-  private preview(): void {
-    if (!this.det || !this.socket || !this.ds?.preview) return;
-    const rid = this.socket.requestPreview([this.det], this.inpaint);
-    this.liveDet = this.det;
+  /** The CoM sums of this request are in the server's memory: every other map of them is instant. */
+  private known(what: ComRequest): boolean {
+    const of = this.liveOf;
+    return !!this.live && this.live.state !== "partial" && !!of && !Array.isArray(of) && of.pose === what.pose &&
+      JSON.stringify(of.region) === JSON.stringify(what.region);
+  }
+
+  /** A coarse image while something is dragged, if the data can deliver it. */
+  private preview(change: Partial<ComRequest> = {}): void {
+    const what = this.request(change);
+    if (!what || !this.socket || !(this.ds?.preview || (!Array.isArray(what) && this.known(what)))) return;
+    const rid = this.socket.requestPreview(what, this.inpaint);
+    this.liveOf = what;
     this.previewT.set(rid, performance.now());
     this.startVirtual(rid, true, false);
     this.vdProg = "";
@@ -852,7 +944,7 @@ export class Viewer {
     const k = this.keeping, id = h.layers[0];
     if (!k || k.rid !== h.rid || !id || !this.ds) return;
     this.keeping = null;
-    const info: LayerInfo = { id, name: h.names[0] ?? id, group: VIRTUAL_GROUP, cmap: "gray", symmetric: false, unit: "counts" };
+    const info: LayerInfo = { id, name: h.names[0] ?? id, group: VIRTUAL_GROUP, ...pickDisplay(h.display?.[0] ?? COUNTS) };
     this.layerList = [...this.layerList, info];
     this.ds.layers.push(info);                             // stays listed after a dataset switch
     this.layers.set(id, k.image);
@@ -897,8 +989,12 @@ export class Viewer {
     }
     const image: MapImage = { data, width, height, range, hist: hdr.final && !preview ? f.hists?.[0] ?? histogram(data) : undefined };
     this.layers.set(VIRTUAL_LIVE, image);                  // selectable while it is computed
-    this.live = { name: hdr.names?.[0] ?? "virtual image", state: preview ? "preview" : hdr.final ? "exact" : "partial", rid: hdr.rid };
-    this.disp[VIRTUAL_LIVE] = { cmap: this.disp[VIRTUAL_LIVE]?.cmap ?? "gray", vmin: range[0], vmax: range[1] > range[0] ? range[1] : range[0] + 1 };
+    const display = hdr.display?.[0] ?? COUNTS, before = this.live?.display.cmap;
+    this.live = { name: hdr.names?.[0] ?? "virtual image", state: preview ? "preview" : hdr.final ? "exact" : "partial", rid: hdr.rid,
+                  display, com: hdr.com };
+    if (hdr.final && hdr.com?.fit) this.rotationFit = hdr.com.fit;
+    const d = defaultDisp(display, range), mine = before === display.cmap ? this.disp[VIRTUAL_LIVE]?.cmap : undefined;
+    this.disp[VIRTUAL_LIVE] = { cmap: mine ?? d.cmap, vmin: d.vmin, vmax: d.vmax > d.vmin ? d.vmax : d.vmin + 1 };   // keeps a colormap picked by hand
     if (!v.shown || this.layerId === VIRTUAL_LIVE) {       // shown from the first frame on, unless left meanwhile
       this.layerId = this.mapLayer = VIRTUAL_LIVE;
       this.mapImage = image;

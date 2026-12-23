@@ -244,12 +244,16 @@ export function drawDPOverlay(c: Ctx, v: ViewInfo, o: {
   sig: [number, number]; centre: [number, number]; prims: Prim[];
   visible: (group: string) => boolean; vectorScale: number; hoverKey: Key | null;
   mask?: Uint8Array | null; axes?: { factor: number; unit: string } | null; det?: Detector | null;
+  circle?: { cy: number; cx: number; r: number } | null;
 }): void {
   if (o.mask) drawMask(c, v, o.mask, o.sig);
   drawCentre(c, v, o.centre);
   drawPrims(c, v, o.prims, o);
   if (o.axes) drawKAxes(c, v, { centre: o.centre, sig: o.sig, factor: o.axes.factor, unit: o.axes.unit });
   drawDetector(c, v, o.det ?? null, { centre: o.centre });
+  if (o.circle) drawPrims(c, v, [
+    { kind: "circle", ...o.circle, dash: false, group: "", style: "primary" },
+    { kind: "marker", ...o.circle, shape: "plus", group: "", style: "primary" }], { visible: () => true, vectorScale: 0, hoverKey: null });
 }
 
 /** The module object (contract check: `DrawModule`). */

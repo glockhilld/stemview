@@ -25,8 +25,13 @@ export interface Calib {
   inv_nm_per_px: number;                     // 0 = not available
   scan_step: number;
   scan_unit: string;
-  source?: Record<"k_per_px" | "ht_kv" | "scan_step", "config" | "file" | null>;   // null = unknown
+  rotation_deg?: number | null;              // detector axes -> scan axes, from x towards y; null = unknown
+  flip?: boolean | null;                     // the detector's y axis is mirrored (before the rotation)
+  source?: Partial<Record<"centre" | "k_per_px" | "ht_kv" | "scan_step" | "rotation_deg" | "flip",
+    "config" | "file" | "session" | null>>;                                          // null = unknown
 }
+/** Keys of [calib] for {"op": "calib"}; null = unknown again. */
+export type CalibValues = { [K in "centre" | "k_per_px" | "k_unit" | "ht_kv" | "scan_step" | "scan_unit" | "rotation_deg" | "flip"]?: Calib[K] | null };
 
 export interface LayerInfo {
   id: string;
@@ -44,6 +49,32 @@ export type Detector =
   | { kind: "disk"; cy?: number; cx?: number; r1: number }
   | { kind: "rect"; y0: number; y1: number; x0: number; x1: number }
   | { kind: "spots"; points: [number, number][]; r: number };
+
+/** Maps made from the centre of mass of the pattern (docs/protocol-v1.md, "Centre of mass"). */
+export type ComMap = "x" | "y" | "magnitude" | "direction" | "icom" | "dcom";
+export interface ComRequest {
+  maps: ComMap[];
+  region?: Detector | null;                  // null: a little more than the bright-field disk
+  pose?: number;
+  rotation_deg?: number | null;              // null: calib.rotation_deg
+  flip?: boolean | null;                     // null: calib.flip
+  descan?: boolean;
+  highpass?: number;                         // scan px, 0 = off
+}
+/** The rotation that makes the CoM field curl-free; flip null: both fit. */
+export type RotationFit =
+  | { ok: true; rotation_deg: number; flip: boolean | null; quality: number }
+  | { ok: false; reason: string };
+/** What was done for a CoM map. */
+export interface ComInfo {
+  maps: ComMap[];
+  region: string;
+  pose: number;
+  rotation_deg: number | null;
+  flip: boolean | null;
+  bad: { hot: number; dead: number };        // pixels left out
+  fit: RotationFit | null;                   // null in a coarse preview
+}
 
 export interface DetectorPreset { name: string; det: Detector }
 
@@ -118,6 +149,7 @@ export interface VirtualRequest {
   rid: number;
   det?: Detector;
   dets?: Detector[];
+  com?: ComRequest;                          // instead of det / dets
   inpaint: boolean;
   preview?: boolean;                         // a coarse grid, fast enough to follow a drag
   keep?: boolean;                            // false: no session layer (default: one per image)
@@ -136,6 +168,9 @@ export interface DpHeader extends Rect {
   result: Result | null;
 }
 
+/** How a computed map is shown; range: fixed limits (angles), else from the values. */
+export interface MapDisplay { cmap: string; symmetric: boolean; unit: string; range: [number, number] | null }
+
 export interface VirtualHeader {
   op: "virtual";
   rid: number;
@@ -147,17 +182,21 @@ export interface VirtualHeader {
   ranges: [number, number][];
   layers?: string[];
   names?: string[];
+  display?: MapDisplay[];                    // per image
+  com?: ComInfo;
   seconds?: number;
   preview?: boolean;
   step?: number;                             // preview: every step-th row and column, ceil(n / step) values each
 }
 
 /** Answer to {"op": "keep"}: the last finished virtual images are session layers now. */
-export interface KeptHeader { op: "kept"; rid: number; layers: string[]; names: string[] }
+export interface KeptHeader { op: "kept"; rid: number; layers: string[]; names: string[]; display?: MapDisplay[] }
+/** Answer to {"op": "calib"}: the calibration of the dataset from now on. */
+export interface CalibHeader { op: "calib"; rid: number; calib: Calib }
 export interface DroppedHeader { op: "dropped"; rid: number; layer: string }
 
 export interface HelloHeader { op: "hello"; protocol: number; version: string; accept?: string[] }
 /** DP value types this client decodes besides f4 (announced in hello). */
 export const DP_ACCEPT = ["u2"];
 export interface ErrorHeader { op: "error"; rid: number | null; message: string }
-export type ServerHeader = DpHeader | VirtualHeader | HelloHeader | ErrorHeader | KeptHeader | DroppedHeader;
+export type ServerHeader = DpHeader | VirtualHeader | HelloHeader | ErrorHeader | KeptHeader | DroppedHeader | CalibHeader;

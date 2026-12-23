@@ -3,7 +3,7 @@
 
 import type {
   DatasetMeta, Detector, DpHeader, ErrorHeader, HelloHeader, Key, KUnit, LayerInfo, Prim, Rect, ServerInfo,
-  Calib, DetectorPreset, DiskFit, KeptHeader, VirtualHeader,
+  Calib, CalibHeader, CalibValues, ComRequest, DetectorPreset, DiskFit, KeptHeader, VirtualHeader,
 } from "./protocol";
 
 // =================================================================== data layer (lib/*.ts)
@@ -69,6 +69,7 @@ export interface SocketHandlers {
   dp(f: DpFrame): void;                         // only the answer to the latest requestDp (or a cache hit)
   virtual(f: VirtualFrame): void;               // only frames of the latest requestVirtual / requestPreview
   kept(h: KeptHeader): void;                    // answer to keep()
+  calib(h: CalibHeader): void;                  // answer to setCalib()
   error(e: ErrorHeader): void;
 }
 
@@ -84,14 +85,16 @@ export interface DatasetSocket {
   /** Low priority: fetched into the cache only while no requestDp is pending or in flight. Replaces the
    *  previous prefetch list. */
   prefetch(qs: DpQuery[]): void;
-  /** Starts a virtual-image job (1-8 detectors); returns its rid. A new job cancels the running one. No layer is
-   *  made of the result until keep(). */
-  requestVirtual(dets: Detector[], inpaint: boolean): number;
-  /** A coarse image for a detector being dragged: one in flight, the newest waits (those between are skipped). */
-  requestPreview(dets: Detector[], inpaint: boolean): number;
+  /** Starts a virtual-image job (1-8 detectors, or CoM maps); returns its rid. A new job cancels the running one.
+   *  No layer is made of the result until keep(). */
+  requestVirtual(what: Detector[] | ComRequest, inpaint: boolean): number;
+  /** A coarse image while something is dragged: one in flight, the newest waits (those between are skipped). */
+  requestPreview(what: Detector[] | ComRequest, inpaint: boolean): number;
   /** Makes the finished virtual image a session layer (answer: handlers.kept) / removes such a layer. */
   keep(image: number): number;                  // image: rid of its request; an error comes back with the returned rid
   drop(layer: string): void;                    // (a layer that is gone already is no error)
+  /** Changes the calibration of the dataset on the server, for this server session (answer: handlers.calib). */
+  setCalib(values: CalibValues): void;
   cancelVirtual(): void;
   clearCache(): void;
   close(): void;                                // detaches handlers first: no callbacks after close()
@@ -166,7 +169,7 @@ export interface ImageViewApi { fit(): void; redraw(): void }
 
 /** lib/gl/colormaps.ts */
 export interface ColormapsModule {
-  CMAPS: readonly string[];                      // gray, viridis, inferno, magma, RdBu_r, PiYG (server's list)
+  CMAPS: readonly string[];                      // gray, viridis, inferno, magma, RdBu_r, PiYG, hue (server's list)
   lut(name: string): Uint8Array;                 // 256 * 3 RGB
 }
 

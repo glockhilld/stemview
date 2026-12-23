@@ -4,7 +4,7 @@ import { Decoder } from "./api";
 import { encodeFrame } from "./decode";
 import { perf } from "./perf";
 import type { DpFrame, DpQuery, SocketHandlers, SocketStatus } from "./contracts";
-import type { DatasetMeta, Detector, ErrorHeader, KeptHeader } from "./protocol";
+import type { CalibHeader, DatasetMeta, Detector, ErrorHeader, KeptHeader } from "./protocol";
 
 // ------------------------------------------------------------------ fakes
 
@@ -64,10 +64,10 @@ const q = (y: number, x: number, extra: Partial<DpQuery> = {}): DpQuery =>
   ({ rect: { y0: y, y1: y + 1, x0: x, x1: x + 1 }, poses: null, inpaint: true, ...extra });
 
 function recorder() {
-  const log = { status: [] as SocketStatus[], dp: [] as DpFrame[], virtual: [] as VirtualFrameExt[], kept: [] as KeptHeader[], error: [] as ErrorHeader[] };
+  const log = { status: [] as SocketStatus[], dp: [] as DpFrame[], virtual: [] as VirtualFrameExt[], kept: [] as KeptHeader[], calib: [] as CalibHeader[], error: [] as ErrorHeader[] };
   const h: SocketHandlers = {
     status: (s) => log.status.push(s), dp: (f) => log.dp.push(f),
-    virtual: (f) => log.virtual.push(f), kept: (h) => log.kept.push(h), error: (e) => log.error.push(e),
+    virtual: (f) => log.virtual.push(f), kept: (h) => log.kept.push(h), calib: (h) => log.calib.push(h), error: (e) => log.error.push(e),
   };
   return { log, h };
 }
@@ -578,6 +578,21 @@ describe("virtual images", () => {
     const again = s.keep(7);
     ws.error(again, "ValueError: no finished virtual image to keep");
     expect(log.error.map((e) => e.rid)).toEqual([again]);
+  });
+
+  it("CoM maps are the same kind of job; a calibration is answered or refused", async () => {
+    const { s, log, ws } = live(), com = { maps: ["icom" as const], highpass: 20 };
+    const rid = s.requestVirtual(com, false);
+    expect(ws.sent.at(-1)).toEqual({ op: "virtual", rid, com, inpaint: false, keep: false });
+    s.setCalib({ rotation_deg: 12, flip: null });
+    const asked = ws.sent.at(-1) as { rid: number };
+    expect(asked).toEqual({ op: "calib", rid: rid + 1, set: { rotation_deg: 12, flip: null } });
+    ws.frame({ op: "calib", rid: asked.rid, calib: META.calib });
+    expect(log.calib.map((h) => h.calib)).toEqual([META.calib]);
+    ws.error(asked.rid, "late");                             // answered already
+    s.setCalib({ ht_kv: -1 });
+    ws.error(rid + 2, "ConfigError: calib: ht_kv");
+    expect(log.error.map((e) => e.message)).toEqual(["ConfigError: calib: ht_kv"]);
   });
 
   it("checks the number of detectors", () => {

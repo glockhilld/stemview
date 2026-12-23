@@ -14,7 +14,12 @@ function fnv(a: ArrayLike<number>): string {
 
 describe("colormaps", () => {
   it("has the server's maps in its order", () => {
-    expect([...CMAPS]).toEqual(["gray", "viridis", "inferno", "magma", "RdBu_r", "PiYG"]);
+    expect([...CMAPS]).toEqual(["gray", "viridis", "inferno", "magma", "RdBu_r", "PiYG", "hue"]);
+  });
+
+  it("hue is cyclic: -180° and 180° look the same", () => {
+    const L = lut("hue");
+    expect([...L.slice(0, 3)]).toEqual([...L.slice(-3)]);
   });
 
   it.each(Object.keys(GOLDEN))("%s matches the recorded table", (name) => {

@@ -1,4 +1,4 @@
-<!-- One row of controls; never wraps. Group controls with ToolGroup, put rarely used ones in a Popover, and give
+<!-- One row of controls; wraps only with class="wrap". Group controls with ToolGroup, put rarely used ones in a Popover, and give
      text that may be long the `.grow` (takes the free space) or `.shrink` (own width) class: it gives way with an
      ellipsis. Other children keep their size; selects shrink down to 72 px. -->
 <script lang="ts">
@@ -15,6 +15,7 @@
     min-width: 0; min-height: calc(var(--h-control) + 4px); padding: 1px 1px;
     font-size: var(--text-sm); white-space: nowrap;
   }
+  .toolbar.wrap { flex-wrap: wrap; row-gap: 4px; }
   /* controls keep their size; selects and .grow text give way (ellipsis) when space runs out */
   .toolbar > :global(*) { flex-shrink: 0; }
   .toolbar > :global(select), .toolbar > :global(.field:has(> select)) { flex-shrink: 1; min-width: 72px; }
