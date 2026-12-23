@@ -25,6 +25,7 @@ npm --prefix frontend run check      # svelte-check (types)
 | `lib/overlay/draw.ts` | Canvas2D drawing of plugin primitives, DP centre, k axes, detectors, mask, selections; hit testing |
 | `lib/ui/` | design tokens (dark / light), layout with draggable splitters, toolbar groups and popovers, `InfoTables.svelte`, help panel, status pill, perf panel; `shortcuts.ts` |
 | `App.svelte`, `state.svelte.ts`, `panels/` | state and interaction: the real-space, diffraction and info panels |
+| `measure.svelte.ts`, `lib/profile.ts`, `lib/fft.ts`, `lib/ui/Plot.svelte` | profiles, the pinned pattern, the spectrum of the map, positions picked by value; the curve plot that shows profiles and histograms |
 | `calibration.svelte.ts` | the calibration circle on the DP, and the `[calib]` table to copy |
 
 ## Performance targets (client side, network and server time recorded separately)

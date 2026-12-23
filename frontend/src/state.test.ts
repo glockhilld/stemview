@@ -5,6 +5,7 @@ import type { DetectorInfo, DpFrame, DpQuery, LayerImage, SocketHandlers, ViewHa
 import type { CalibValues, ComRequest, DatasetMeta, Detector, DpHeader, Prim, Result } from "./lib/protocol";
 import { histogram, percentile } from "./lib/histogram";
 import { createShortcuts } from "./lib/ui/shortcuts";
+import { command } from "./exporting";
 import { appShortcuts } from "./keys";
 import { calibToml, CalibTool } from "./calibration.svelte";
 import { defaultDisp, dpRange, neighbours, turned, VIRTUAL_LIVE, Viewer, type Deps, type SocketLike } from "./state.svelte";
@@ -202,7 +203,7 @@ describe("boot and URL hash", () => {
     expect(hash).toEqual({ ds: "a", layer: "exx", k: "mrad" });
     expect(s.reqs).toEqual([]);
     expect(v.dsSummary).toBe("scan 20×30 · 2 pose(s) · 0.5 mrad/px · 20 kV · centre (3.0, 4.0)");
-    expect(v.sources.map((o) => o.value)).toEqual(["all", "p0", "p1", "pacbed"]);
+    expect(v.sources.map((o) => o.value)).toEqual(["all", "p0", "p1", "pacbed", "max"]);
   });
 
   it("restores dataset, layer, k and a locked ROI from the hash", async () => {
@@ -456,7 +457,7 @@ describe("layers and display", () => {
     v.rsHover(P(1.5, 1.5));
     s.answer(4, { prims: [], tables: [{ kind: "table", title: "spots", key_label: "spot", columns: [], note: null,
                                         rows: [{ key: 0, cells: [], style: null, warn: [] }] }] });
-    const vi: ViewInfo = { scale: 10, px: (n) => n / 10, width: 8, height: 8 };
+    const vi: ViewInfo = { scale: 10, px: (n) => n / 10, width: 8, height: 8, visible: { x0: 0, y0: 0, x1: 8, y1: 8 } };
     v.views.dp = { flush() {}, fit() {}, viewInfo: () => vi };
     v.dpHover(P(1.5, 1.5));                                       // on the keyed marker at (1, 1)
     expect(v.dpReadout).toBe("k (-1.50, -1.00) mrad  |k| 1.80 mrad  φ -146°  det (1, 1)  I 4   spot 0");
@@ -954,7 +955,7 @@ describe("calibration tool", () => {
     expect([v.tool, v.cal!.circle]).toEqual(["none", { cy: 1.4, cx: 1.6, r: 1 }]);
     v.vdDown(P(2.1, 1.9)); v.vdMove(P(2.6, 2.4)); v.vdUp(P(2.6, 2.4));        // inside: move
     expect(v.cal!.circle.cy).toBeCloseTo(1.9); expect(v.cal!.circle.cx).toBeCloseTo(2.1);
-    v.views.dp = { flush() {}, fit() {}, viewInfo: () => ({ scale: 1, px: (n: number) => n / 40, width: 4, height: 4 }) };
+    v.views.dp = { flush() {}, fit() {}, viewInfo: () => ({ scale: 1, px: (n: number) => n / 40, width: 4, height: 4, visible: { x0: 0, y0: 0, x1: 8, y1: 8 } }) };
     v.vdDown(P(3.6, 2.4)); v.vdUp(P(4.6, 2.4));                               // its edge: resize
     expect(v.cal!.circle.r).toBeCloseTo(2);
     v.cal!.ht = 200;
@@ -983,6 +984,179 @@ describe("calibration tool", () => {
     expect(calibToml({ ...CALIB, rotation_deg: -80, flip: false }))
       .toBe('[calib]\ncentre = [3, 4]\nk_per_px = 0.5\nk_unit = "mrad"\nht_kv = 20\nscan_step = 1\nscan_unit = "nm"\nrotation_deg = -80\nflip = false\n');
     expect([turned(100, 180), turned(-80, 180), turned(0, 180), turned(180, 0)]).toEqual([-80, 100, 180, 180]);
+  });
+});
+
+describe("measuring", () => {
+  const near = { flush() {}, fit() {}, viewInfo: () => ({ scale: 1, px: (n: number) => n / 8, width: 8, height: 8, visible: { x0: 0, y0: 0, x1: 8, y1: 8 } }) };
+
+  it("radial profile of the pattern shown; its marks are the ring", async () => {
+    const s = await boot();
+    v.m.setProfile("radial");
+    expect(v.m.curves[0].curve.y[2]).toBe(100);
+    v.setTool("ring");
+    const n = s.virtuals.length;
+    v.setRadius(1, 6, false);
+    v.setRadius(0, 9, true);                                 // never beyond the outer one
+    expect(v.det).toMatchObject({ r0: 5.5, r1: 6 });
+    expect([s.previews.length, s.virtuals.length]).toEqual([1, n + 1]);
+    expect(v.m.axis).toEqual({ per: 0.5, unit: "mrad" });
+  });
+
+  it("a line on either view: drawn, its ends moved, a true length calibrates", async () => {
+    const s = await boot();
+    v.views.map = v.views.dp = near;
+    v.m.setProfile("map");
+    v.rsDown(P(2, 3)); v.rsMove(P(5, 3)); v.rsUp(P(12, 3));
+    expect(v.m.line.map).toEqual({ y0: 3, x0: 2, y1: 3, x1: 12 });
+    expect([v.m.lineText, v.m.curves[0].curve.y.length]).toEqual(["10 nm (10.0 px) · 0.0°", 11]);
+    v.rsDown(P(12.5, 3)); v.rsUp(P(2, 13));
+    expect(v.m.lineText).toContain("90.0°");
+    v.m.known(5);
+    v.m.setProfile("dp");
+    v.vdDown(P(4, 4)); v.vdUp(P(4, 8));
+    v.m.known(2);                                            // d = 2 Å: 5 1/nm over 4 px
+    expect(s.calibs).toEqual([{ scan_step: 0.5 }, { k_per_px: 1.25, k_unit: "1/nm" }]);
+    expect(s.virtuals).toHaveLength(0);
+    v.setTool("ring");
+    expect(v.m.profile).toBe("off");                         // the pointer draws detectors again
+    v.m.setProfile("map");
+    v.setMode("roi");
+    expect(v.m.profile).toBe("off");
+  });
+
+  it("pinned pattern: B, and the difference per frame", async () => {
+    const s = await boot();
+    s.live();
+    v.rsHover(P(3, 3)); s.answer(8);
+    v.m.pin();
+    v.rsHover(P(4, 3)); s.answer(2);
+    expect(v.m.shown).toBe(v.dp);
+    v.m.next();
+    expect(v.m.shown!.image.data[0]).toBe(8);
+    v.m.next();
+    expect(v.m.shown!.image.data[0]).toBe(-6);
+    expect(v.dpDisplay).toMatchObject({ cmap: "RdBu_r", scale: "linear" });
+    expect(v.dpDisplay.vmax).toBeCloseTo(6); expect(v.dpDisplay.vmin).toBeCloseTo(-6);
+    await v.openDataset("b");
+    expect([v.m.ref, v.m.show]).toEqual([null, "a"]);
+  });
+
+  it("limits set by hand stay for every pattern, until percentiles are asked for", async () => {
+    const s = await boot();
+    v.setDpDisplay({ fixed: { vmin: 1, vmax: 7 } });
+    v.rsHover(P(3, 3)); s.answer(500);
+    expect([v.dpDisplay.vmin, v.dpDisplay.vmax]).toEqual([1, 7]);
+    v.setDpDisplay({ maxPct: 100 });
+    expect(v.dpDisplay.vmax).toBeGreaterThan(400);
+  });
+
+  it("spectrum: read out as frequency, no selection while it is shown", async () => {
+    const s = await boot();
+    v.m.fft = true;
+    expect(v.m.spec!.width).toBe(32);
+    v.rsHover(P(16 + 8.5, 16.5));
+    expect(v.rsReadout).toContain("period 4 nm");
+    v.rsClick(P(3, 3)); v.rsDown(P(3, 3));
+    expect([v.sel, s.reqs.length]).toEqual([null, 0]);
+  });
+});
+
+describe("positions by value", () => {
+  it("the pattern of every position within a range of the map; a new map starts anew", async () => {
+    const s = await boot();
+    v.mapImage!.data.set([5, 6, 7], 31);                     // row 1, columns 1 to 3, elsewhere -1
+    v.setMode("range");
+    v.setPick(6.5, 5.5);
+    expect(v.pick).toMatchObject({ lo: 5.5, hi: 6.5, n: 1, rect: { y0: 1, y1: 2, x0: 2, x1: 3 } });
+    expect(s.reqs.at(-1)).toEqual({ rect: { y0: 1, y1: 2, x0: 2, x1: 3 }, poses: null, inpaint: true, mask: "gA==" });
+    s.answer();
+    expect(v.position.where).toBe("1 position with εxx 5.5 to 6.5");
+    v.setSource("max");
+    expect(s.reqs.at(-1)).toMatchObject({ reduce: "max", mask: "gA==" });
+    v.setPick(100, 200);
+    expect(v.pick!.n).toBe(0);
+    await v.selectLayer("total");
+    expect(v.pick!.layer).toBe("total");
+    v.setMode("point");
+    expect(v.pick).toBeNull();
+  });
+
+  it("maximum: of the ROI, or of the whole scan", async () => {
+    const s = await boot();
+    v.setSource("max");
+    expect(s.reqs.at(-1)).toEqual({ rect: { y0: 0, y1: 20, x0: 0, x1: 30 }, poses: null, inpaint: true, reduce: "max" });
+    v.rsHover(P(3, 4));
+    expect(s.reqs.at(-1)).toMatchObject({ rect: rect(4, 3), reduce: "max" });
+  });
+});
+
+describe("combined detectors", () => {
+  it("shapes are added and subtracted; off clears them; a segment stays with the ring", async () => {
+    const s = await boot();
+    v.setTool("ring");
+    const ring = v.det!;
+    v.addPart(-1);
+    expect([v.det, v.whole]).toEqual([null, ring]);
+    v.setTool("disk");
+    v.vdDown(P(4, 4)); v.vdUp(P(6, 4));
+    expect(s.virtuals.at(-1)!.dets).toEqual([{ kind: "combine", parts: [{ det: ring, weight: 1 }, { det: v.det, weight: -1 }] }]);
+    v.removePart(0);
+    expect(v.whole).toEqual({ kind: "combine", parts: [{ det: v.det, weight: -1 }] });
+    v.setTool("none");
+    expect(v.whole).toBeNull();
+    v.setTool("ring");
+    v.setSegment({ a0: -45, a1: 45 });
+    v.vdDown(P(5, 3)); v.vdUp(P(7, 3));
+    expect(v.det).toMatchObject({ a0: -45, a1: 45 });
+    v.setSegment({ a0: 0, a1: 360 });
+    expect(v.det).not.toHaveProperty("a0");
+  });
+});
+
+describe("the whole view in the URL, and as a command", () => {
+  it("detector, displays and source come back; the named layer stays on top", async () => {
+    const s = await boot();
+    v.setTool("ring");
+    v.addPart(-1);
+    v.setTool("disk");
+    v.vdDown(P(4, 4)); v.vdUp(P(6, 4));
+    const whole = v.whole;
+    s.virtual(s.virtuals.at(-1)!.rid, "final");
+    await v.selectLayer("total");
+    v.setLayerDisp({ cmap: "magma", vmax: 4 });
+    v.setDpDisplay({ scale: "sqrt", maxPct: 99 });
+    v.setSource("p1");
+    v.rsClick(P(3, 4));
+    const url = hash, t = await boot({ ...url });
+    expect(t.virtuals.at(-1)!.dets).toEqual([whole]);
+    expect([v.tool, v.sign, v.dpSource, v.dpScale, v.maxPct, v.locked]).toEqual(["disk", -1, "p1", "sqrt", 99, true]);
+    t.virtual(t.virtuals.at(-1)!.rid, "final");
+    expect(v.mapLayer).toBe("total");
+    expect(v.mapDisplay).toMatchObject({ cmap: "magma", vmax: 4 });
+    expect(hash).toEqual(url);
+  });
+
+  it("a CoM map comes back with its options; an untouched view keeps a short URL", async () => {
+    await boot();
+    expect(Object.keys(hash).filter((k) => hash[k as keyof ViewHash] !== undefined)).toEqual(["ds", "k", "layer"]);
+    v.setQuantity("icom");
+    v.setCom({ highpass: 12 });
+    const s = await boot({ ...hash });
+    expect(s.virtuals.at(-1)!.com).toEqual({ maps: ["icom"], region: null, descan: true, highpass: 12, pose: 0 });
+  });
+
+  it("commands", async () => {
+    const s = await boot();
+    s.live();
+    expect(command(v, "map")).toBe("stemview layer CONFIG 'exx' --dataset 'a' -o map.npy");
+    expect(command(v, "dp")).toBe("stemview calibrate CONFIG --dataset 'a' -o dp.npy");
+    v.setSource("p1"); v.setInpaint(false);
+    v.rsClick(P(3, 4)); s.answer();
+    expect(command(v, "dp")).toBe("stemview dp CONFIG --y 4 --x 3 --pose 1 --no-inpaint --dataset 'a' -o dp.npy");
+    v.setTool("preset:0");
+    s.virtual(s.virtuals.at(-1)!.rid, "final");
+    expect(command(v, "map")).toBe(`stemview virtual CONFIG --det '${JSON.stringify(v.det)}' --no-inpaint --dataset 'a' -o map.npy`);
   });
 });
 

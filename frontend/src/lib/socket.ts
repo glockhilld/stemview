@@ -170,9 +170,9 @@ export class DatasetSocket implements DatasetSocketApi {
   private send(r: Req): void {
     r.rid = ++this.rid;
     r.sent = performance.now();
-    const { y0, y1, x0, x1 } = r.q.rect;
+    const { rect: { y0, y1, x0, x1 }, ...q } = r.q;
     this.inflight = r;
-    this.ws!.send(JSON.stringify({ op: "dp", rid: r.rid, y0, y1, x0, x1, poses: r.q.poses, inpaint: r.q.inpaint }));
+    this.ws!.send(JSON.stringify({ op: "dp", rid: r.rid, y0, y1, x0, x1, ...q }));
   }
 
   private onDp(hdr: DpHeader, buf: ArrayBuffer, received: number): void {

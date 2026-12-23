@@ -6,6 +6,7 @@ reading values off the picture (use the .npy output for numbers). NaN / inf pixe
 from __future__ import annotations
 
 import json
+import math
 import struct
 import zlib
 from pathlib import Path
@@ -43,13 +44,14 @@ def lut(cmap: str) -> np.ndarray:
 
 
 def spectrum(a) -> np.ndarray:
-    """|FFT| of a 2D map (float32, same shape), zero frequency at [ny // 2, nx // 2]: pixel (i, j) is the frequency
-    (i - ny // 2) / ny, (j - nx // 2) / nx per map pixel. Mean subtracted, Hann window; NaN counts as the mean."""
+    """|FFT| of a 2D map: float32 (n, n), n = 2^k >= both sides, so that a pixel is 1 / n per map pixel in both directions;
+    zero frequency at [n / 2, n / 2]. Mean subtracted, Hann window; NaN counts as the mean."""
     a = np.asarray(a, np.float64)
     ok = np.isfinite(a)
     a = np.where(ok, a - (a[ok].mean() if ok.any() else 0), 0)
     wy, wx = (np.sin(np.pi * (np.arange(n) + 0.5) / n) ** 2 for n in a.shape)
-    return np.abs(np.fft.fftshift(np.fft.fft2(a * wy[:, None] * wx))).astype(np.float32)
+    n = 2 ** math.ceil(math.log2(max(*a.shape, 2)))
+    return np.abs(np.fft.fftshift(np.fft.fft2(a * wy[:, None] * wx, (n, n)))).astype(np.float32)
 
 
 def auto_zoom(shape, target=256, most=64) -> int:

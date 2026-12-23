@@ -4,6 +4,7 @@
 // theme-independent (overlays sit on dark images).
 
 import type { DrawModule, ViewInfo } from "../contracts";
+import { type Line, niceLength } from "../profile";
 import type { Detector, Key, Prim, Rect } from "../protocol";
 
 type Ctx = CanvasRenderingContext2D;
@@ -21,6 +22,10 @@ export const OVERLAY_COLORS = {
   axesText: "rgba(255,255,255,.85)",
   detector: "#00e5ff",                   // virtual detector outline
   detectorFill: "rgba(0,229,255,.12)",
+  detectorMinus: "#ff6b6b",              // a part that is subtracted
+  detectorMinusFill: "rgba(255,107,107,.14)",
+  line: "#ffd23f",                       // line of a profile
+  picked: [255, 210, 63, 110],           // positions within the chosen range of values
   selHover: "#4fe3ff",                   // real-space selection, following the pointer
   selLocked: "#ffd23f",                  // real-space selection, locked
   selHalo: "rgba(0,0,0,.75)",
@@ -146,6 +151,7 @@ export function drawKAxes(c: Ctx, v: ViewInfo,
 /** Ring / disk centre defaults to the DP centre, ring r0 to 0 (as on the server). Returns a copy. */
 export function withDetectorDefaults(det: Detector, centre: [number, number]): Detector {
   const d = structuredClone(det), [cy, cx] = centre;
+  if (d.kind === "combine") d.parts = d.parts.map((p) => ({ ...p, det: withDetectorDefaults(p.det, centre) as typeof p.det }));
   if (d.kind === "ring" || d.kind === "disk") { d.cy ??= cy; d.cx ??= cx; }
   if (d.kind === "ring") d.r0 ??= 0;
   return d;
@@ -153,14 +159,18 @@ export function withDetectorDefaults(det: Detector, centre: [number, number]): D
 
 /** Virtual detector outline + translucent even-odd fill (rings and overlapping spots stay hollow). `o.centre`
  *  fills in missing ring / disk centres (default (0, 0)). */
-export function drawDetector(c: Ctx, v: ViewInfo, det: Detector | null, o?: { centre?: [number, number] }): void {
+export function drawDetector(c: Ctx, v: ViewInfo, det: Detector | null, o?: { centre?: [number, number]; minus?: boolean }): void {
   if (!det) return;
-  const [ccy, ccx] = o?.centre ?? [0, 0];
-  c.strokeStyle = OVERLAY_COLORS.detector; c.fillStyle = OVERLAY_COLORS.detectorFill; c.lineWidth = v.px(1.5);
+  if (det.kind === "combine") { for (const p of det.parts) drawDetector(c, v, p.det, { ...o, minus: p.weight < 0 }); return; }
+  const [ccy, ccx] = o?.centre ?? [0, 0], minus = o?.minus;
+  c.strokeStyle = minus ? OVERLAY_COLORS.detectorMinus : OVERLAY_COLORS.detector; c.lineWidth = v.px(1.5);
+  c.fillStyle = minus ? OVERLAY_COLORS.detectorMinusFill : OVERLAY_COLORS.detectorFill;
   c.beginPath();
   if (det.kind === "ring") {
     const cx = (det.cx ?? ccx) + 0.5, cy = (det.cy ?? ccy) + 0.5, r0 = det.r0 ?? 0;
-    c.arc(cx, cy, det.r1, 0, 2 * Math.PI); c.moveTo(cx + r0, cy); c.arc(cx, cy, r0, 0, 2 * Math.PI, true);
+    const a = ((det.a0 ?? 0) * Math.PI) / 180, b = ((det.a1 ?? 360) * Math.PI) / 180;
+    if (b - a >= 2 * Math.PI) { c.arc(cx, cy, det.r1, 0, 2 * Math.PI); c.moveTo(cx + r0, cy); c.arc(cx, cy, r0, 0, 2 * Math.PI, true); }
+    else { c.arc(cx, cy, det.r1, a, b); c.arc(cx, cy, r0, b, a, true); c.closePath(); }
   } else if (det.kind === "disk") c.arc((det.cx ?? ccx) + 0.5, (det.cy ?? ccy) + 0.5, det.r1, 0, 2 * Math.PI);
   else if (det.kind === "rect") c.rect(det.x0, det.y0, det.x1 - det.x0, det.y1 - det.y0);
   else if (det.kind === "spots")
@@ -172,23 +182,23 @@ export function drawDetector(c: Ctx, v: ViewInfo, det: Detector | null, o?: { ce
 const maskCache = new WeakMap<Uint8Array, HTMLCanvasElement | null>();
 
 /** RGBA image of the mask codes (sx * sy * 4). */
-export function maskRGBA(mask: Uint8Array, n: number): Uint8ClampedArray<ArrayBuffer> {
+export function maskRGBA(mask: Uint8Array, n: number, colors: Record<number, readonly number[]> = MASK_RGBA): Uint8ClampedArray<ArrayBuffer> {
   const out = new Uint8ClampedArray(4 * n);
   for (let i = 0; i < n; i++) {
-    const col = MASK_RGBA[mask[i]];
+    const col = colors[mask[i]];
     if (col) { out[4 * i] = col[0]; out[4 * i + 1] = col[1]; out[4 * i + 2] = col[2]; out[4 * i + 3] = col[3]; }
   }
   return out;
 }
 
 /** Mask codes as a translucent image (inpainted red, beam stop blue); the bitmap is built once per mask array. */
-export function drawMask(c: Ctx, _v: ViewInfo, mask: Uint8Array, sig: [number, number]): void {
+export function drawMask(c: Ctx, _v: ViewInfo, mask: Uint8Array, sig: [number, number], colors?: Record<number, readonly number[]>): void {
   const [sy, sx] = sig;
   let cv = maskCache.get(mask);
   if (cv === undefined) {
     cv = document.createElement("canvas"); cv.width = sx; cv.height = sy;
     const mc = cv.getContext("2d");
-    if (mc) { const id = mc.createImageData(sx, sy); id.data.set(maskRGBA(mask, sx * sy)); mc.putImageData(id, 0, 0); }
+    if (mc) { const id = mc.createImageData(sx, sy); id.data.set(maskRGBA(mask, sx * sy, colors)); mc.putImageData(id, 0, 0); }
     else cv = null;
     maskCache.set(mask, cv);
   }
@@ -222,6 +232,36 @@ export function drawRoiDrag(c: Ctx, v: ViewInfo, r: Rect): void {
   c.setLineDash([]);
 }
 
+// ------------------------------------------------------------------ measuring
+/** The line of a profile, with its ends and the width it averages over. */
+export function drawLine(c: Ctx, v: ViewInfo, l: Line, width = 1): void {
+  const L = Math.hypot(l.y1 - l.y0, l.x1 - l.x0) || 1, ny = (l.x1 - l.x0) / L, nx = -(l.y1 - l.y0) / L, w = width / 2, t = Math.max(w, v.px(5));
+  const path = () => {
+    c.beginPath(); c.moveTo(l.x0, l.y0); c.lineTo(l.x1, l.y1);
+    for (const [x, y] of [[l.x0, l.y0], [l.x1, l.y1]]) { c.moveTo(x - t * nx, y - t * ny); c.lineTo(x + t * nx, y + t * ny); }
+  };
+  path(); c.strokeStyle = OVERLAY_COLORS.selHalo; c.lineWidth = v.px(3.5); c.stroke();
+  path(); c.strokeStyle = OVERLAY_COLORS.line; c.lineWidth = v.px(1.4); c.stroke();
+  if (width <= 1) return;
+  c.setLineDash([v.px(3), v.px(3)]); c.lineWidth = v.px(1); c.beginPath();
+  for (const s of [-w, w]) { c.moveTo(l.x0 + s * nx, l.y0 + s * ny); c.lineTo(l.x1 + s * nx, l.y1 + s * ny); }
+  c.stroke(); c.setLineDash([]);
+}
+
+/** Scale bar in the lower left corner of what is visible: about a fifth of the width, a 1 / 2 / 5 x 10^n length. `per`:
+ *  units per image pixel; 0 = unknown, no bar. */
+export function drawScaleBar(c: Ctx, v: ViewInfo, per: number, unit: string): void {
+  const { x0, x1, y1 } = v.visible;
+  if (!(per > 0) || !(x1 > x0)) return;
+  const len = niceLength(((x1 - x0) * per) / 6), w = len / per, x = x0 + v.px(10), y = y1 - v.px(10), h = v.px(4);
+  c.font = `600 ${v.px(12)}px system-ui, sans-serif`; c.textAlign = "center"; c.textBaseline = "bottom"; c.lineJoin = "round";
+  const text = `${+len.toPrecision(3)} ${unit}`;
+  c.strokeStyle = "rgba(0,0,0,.7)"; c.lineWidth = v.px(2.5);
+  c.strokeRect(x, y - h, w, h); c.strokeText(text, x + w / 2, y - h - v.px(2));
+  c.fillStyle = "#fff"; c.fillRect(x, y - h, w, h); c.fillText(text, x + w / 2, y - h - v.px(2));
+  c.textAlign = "start"; c.textBaseline = "alphabetic"; c.lineJoin = "miter";
+}
+
 // ------------------------------------------------------------------ hit testing
 /** Key of the nearest keyed primitive under the pointer `p` (image coordinates): within r + 3 px of a circle or
  *  6 CSS px of a marker; only visible groups and keyed primitives; the nearest wins. Returns the primitive's key. */
@@ -245,6 +285,7 @@ export function drawDPOverlay(c: Ctx, v: ViewInfo, o: {
   visible: (group: string) => boolean; vectorScale: number; hoverKey: Key | null;
   mask?: Uint8Array | null; axes?: { factor: number; unit: string } | null; det?: Detector | null;
   circle?: { cy: number; cx: number; r: number } | null;
+  line?: { line: Line; width: number } | null; bar?: { per: number; unit: string } | null;
 }): void {
   if (o.mask) drawMask(c, v, o.mask, o.sig);
   drawCentre(c, v, o.centre);
@@ -254,6 +295,8 @@ export function drawDPOverlay(c: Ctx, v: ViewInfo, o: {
   if (o.circle) drawPrims(c, v, [
     { kind: "circle", ...o.circle, dash: false, group: "", style: "primary" },
     { kind: "marker", ...o.circle, shape: "plus", group: "", style: "primary" }], { visible: () => true, vectorScale: 0, hoverKey: null });
+  if (o.line) drawLine(c, v, o.line.line, o.line.width);
+  if (o.bar) drawScaleBar(c, v, o.bar.per, o.bar.unit);
 }
 
 /** The module object (contract check: `DrawModule`). */

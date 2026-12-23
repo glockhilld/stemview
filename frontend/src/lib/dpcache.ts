@@ -1,4 +1,4 @@
-// LRU cache of decoded DPs, keyed by query (grid rect + poses + inpaint). Bounded by entry count and by bytes
+// LRU cache of decoded DPs, keyed by query (grid rect + poses + inpaint, reduction, mask). Bounded by entry count and by bytes
 // (a 1024x1024 detector makes 4 MB frames).
 
 import type { DpFrame, DpQuery } from "./contracts";
@@ -9,7 +9,7 @@ export const DEFAULT_CACHE_BYTES = 256 * 1024 * 1024;
 /** Cache key of a query: the rect as requested, poses (null = all, else the list as given) and inpaint. */
 export function dpKey(q: DpQuery): string {
   const { y0, y1, x0, x1 } = q.rect;
-  return `${y0},${y1},${x0},${x1}|${q.poses === null ? "*" : q.poses.join(",")}|${q.inpaint ? 1 : 0}`;
+  return `${y0},${y1},${x0},${x1}|${q.poses === null ? "*" : q.poses.join(",")}|${q.inpaint ? 1 : 0}` + (q.reduce ? `|${q.reduce}` : "") + (q.mask ? `|${q.mask}` : "");
 }
 
 function frameBytes(f: DpFrame): number {

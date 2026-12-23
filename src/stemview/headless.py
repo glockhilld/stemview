@@ -192,11 +192,11 @@ def dp(ds: Dataset, y: int | None = None, x: int | None = None, h: int | None = 
 
 def fft(ds: Dataset, img) -> tuple[np.ndarray, dict]:
     """Spectra (render.spectrum) of one map or a stack of maps, and their axes: zero frequency at pixel `zero`, `per_px`
-    (y, x) in `unit`."""
-    ny, nx = np.shape(img)[-2:]
+    in `unit`."""
     step, unit = (ds.calib.scan_step, ds.calib.scan_unit) if ds.calib.scan_step else (1, "px")
     out = np.stack([spectrum(a) for a in img]) if np.ndim(img) == 3 else spectrum(img)
-    return out, dict(zero=[ny // 2, nx // 2], per_px=[1 / (ny * step), 1 / (nx * step)], unit=f"1/{unit}")
+    n = out.shape[-1]
+    return out, dict(zero=[n // 2, n // 2], per_px=1 / (n * step), unit=f"1/{unit}")
 
 
 def layer(ds: Dataset, lid: str):

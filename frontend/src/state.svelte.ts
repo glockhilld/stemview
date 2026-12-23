@@ -14,7 +14,7 @@ import type {
   VirtualFrame, ViewHash, ViewInfo,
 } from "./lib/contracts";
 import type {
-  Calib, CalibValues, ComInfo, ComMap, ComRequest, DatasetMeta, Detector, DetectorPreset, DpHeader, ErrorHeader, KeptHeader, Key,
+  Calib, CalibValues, ComInfo, ComMap, ComRequest, DatasetMeta, Detector, DetectorPart, DetectorPreset, DpHeader, ErrorHeader, KeptHeader, Key,
   KUnit, LayerInfo, MapDisplay, Prim, Rect, RotationFit, Table,
 } from "./lib/protocol";
 import type { DrawStats } from "./lib/gl/renderer";
@@ -23,7 +23,9 @@ import { keyAt, sameKey, withDetectorDefaults } from "./lib/overlay/draw";
 import { availableUnits, defaultUnit, detectorText, fmt, kfmt, resolveK } from "./lib/units";
 import { histogram, percentile } from "./lib/histogram";
 import { perf } from "./lib/perf";
+import { packBits, within } from "./lib/profile";
 import { CalibTool } from "./calibration.svelte";
+import { Measure, spacing } from "./measure.svelte";
 
 // ------------------------------------------------------------------ types
 
@@ -60,7 +62,9 @@ export interface ViewHandle {
 }
 
 export type ViewId = "map" | "dp";
-export type Mode = "point" | "roi";
+export type Mode = "point" | "roi" | "range";      // range: every position whose value on the map lies between two limits
+/** The positions picked by value: their pattern is asked for like that of an ROI. */
+export interface Picked { lo: number; hi: number; layer: string; on: Uint8Array; n: number; rect: Rect | null; mask: string }
 export type Tool = string;                         // "none" | "ring" | "disk" | "rect" | "preset:<i>"
 export interface MapImage extends ImageData2D { range: [number, number]; hist?: Histogram }
 export interface LayerDisp { cmap: string; vmin: number; vmax: number }
@@ -75,6 +79,7 @@ interface Pix { y: number; x: number }
 
 export const VIRTUAL_LIVE = "__virtual";        // layer id of the current detector's virtual image (not kept yet)
 const VIRTUAL_GROUP = "virtual";
+const DP = { scale: "log" as Scale, cmap: "inferno", minPct: 50, maxPct: 99.8 };       // display of patterns to start with
 const COUNTS: MapDisplay = { cmap: "gray", symmetric: false, unit: "counts", range: null };
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
@@ -140,14 +145,17 @@ export class Viewer {
   roi = $state({ y0: 0, x0: 0, h: 16, w: 16 });
   roiDrag = $state.raw<{ a: Pix; b: Pix } | null>(null);
   rsReadout = $state("");
+  pick = $state.raw<Picked | null>(null);
 
   // diffraction
-  dpSource = $state("all");                          // "all" | "p<k>" | "pacbed"
+  dpSource = $state("all");                          // "all" | "p<k>" | "pacbed" | "max"
   inpaint = $state(true);
-  dpScale = $state<Scale>("log");
-  dpCmap = $state("inferno");
-  minPct = $state(50);
-  maxPct = $state(99.8);
+  dpScale = $state<Scale>(DP.scale);
+  dpCmap = $state(DP.cmap);
+  minPct = $state(DP.minPct);
+  maxPct = $state(DP.maxPct);
+  /** Contrast limits set by hand; null: the percentiles, for every pattern anew. */
+  dpFixed = $state.raw<{ vmin: number; vmax: number } | null>(null);
   dp = $state.raw<ShownDp | null>(null);
   /** The DP the info panel describes: `dp`, assigned after the DP is drawn (tables update right after). */
   info = $state.raw<ShownDp | null>(null);
@@ -167,6 +175,11 @@ export class Viewer {
   // virtual detector
   tool = $state<Tool>("none");
   det = $state.raw<Detector | null>(null);
+  /** Shapes combined with the one being drawn (`det`, which counts `sign` times). */
+  parts = $state.raw<DetectorPart[]>([]);
+  sign = $state(1);
+  /** The ring is only this part of a circle, in degrees; null: all of it. */
+  segment = $state.raw<{ a0: number; a1: number } | null>(null);
   quantity = $state<Quantity>("sum");
   /** Options of the CoM maps; rotation and flip belong to the calibration. */
   com = $state({ descan: true, highpass: 0, pose: 0 });
@@ -186,6 +199,9 @@ export class Viewer {
   auto = $state.raw<Pick<DetectorInfo, "frames" | "fit" | "detectors"> | null>(null);
   vdProg = $state("");
   vdProgress = $state<number | null>(null);
+
+  /** Profiles, reference pattern, spectrum. */
+  readonly m = new Measure(this);
 
   /** View handles registered by the panels (bind:this on ImageView). */
   views: Partial<Record<ViewId, ViewHandle>> = {};
@@ -229,8 +245,16 @@ export class Viewer {
     const d = this.mapLayer ? this.disp[this.mapLayer] : undefined;
     return d ? { cmap: d.cmap, vmin: d.vmin, vmax: d.vmax, scale: "linear" } : { cmap: "gray", vmin: 0, vmax: 1, scale: "linear" };
   });
+  /** The detector with everything combined in it. */
+  whole = $derived.by((): Detector | null => {
+    const all = [...this.parts, ...(this.det && this.det.kind !== "combine" ? [{ det: this.det, weight: this.sign }] : [])];
+    return all.length > 1 || all[0]?.weight === -1 ? { kind: "combine", parts: all } : all[0]?.det ?? null;
+  });
+
   dpDisplay = $derived.by((): Display => {
-    const h = this.dp?.hist;
+    const h = this.m.shown?.hist;
+    if (this.m.diffDisplay) return this.m.diffDisplay;
+    if (this.dpFixed) return { cmap: this.dpCmap, scale: this.dpScale, ...this.dpFixed };
     const r = h ? dpRange(h, this.minPct, this.maxPct) : { vmin: 0, vmax: 1 };
     return { cmap: this.dpCmap, scale: this.dpScale, ...r };
   });
@@ -260,7 +284,7 @@ export class Viewer {
     const n = this.ds?.n_poses ?? 1;
     const out = [{ value: "all", label: n > 1 ? `sum of ${n} poses (aligned)` : "frame" }];
     if (n > 1) for (let k = 0; k < n; k++) out.push({ value: `p${k}`, label: `pose ${k} only` });
-    out.push({ value: "pacbed", label: this.pacbedName });
+    out.push({ value: "pacbed", label: this.pacbedName }, { value: "max", label: "maximum of frames" });
     return out;
   });
 
@@ -273,7 +297,7 @@ export class Viewer {
 
   /** Virtual detector parameters in the k unit (the preset's name is on its button). */
   vdText = $derived.by(() => {
-    const d = this.det;
+    const d = this.quantity === "sum" ? this.whole : this.det;
     if (d && this.ds) return detectorText(d, this.ds.calib, this.kUnit);
     return this.tool !== "none" ? "drag on the DP" : this.quantity !== "sum" ? this.live?.com?.region ?? "" : "";
   });
@@ -299,9 +323,10 @@ export class Viewer {
       ? `bright-field disk: r ${fit.radius.toFixed(1)} px at (${fit.centre.map((c) => c.toFixed(1)).join(", ")})`
       : `no bright-field disk: ${fit.reason}` };
     const g = this.ds?.grid ?? [0, 0, 0, 0], a = area(hdr);
-    const where = a === 1 ? `grid (y ${hdr.y0}, x ${hdr.x0}) · pose0 scan (${hdr.y0 + g[0]}, ${hdr.x0 + g[2]})`
-      : `ROI y ${hdr.y0}–${hdr.y1 - 1}, x ${hdr.x0}–${hdr.x1 - 1} (${a} px)`;
-    const detail = `${hdr.n} frames · ${Math.round(hdr.total)} counts · ${hdr.ms} ms`;
+    const picked = this.mode === "range" && this.pick;
+    const where = picked ? `${picked.n} position${picked.n === 1 ? "" : "s"} with ${this.mapName.split(", ")[0]} ${fmt(picked.lo)} to ${fmt(picked.hi)}` : a === 1 ? `grid (y ${hdr.y0}, x ${hdr.x0}) · pose0 scan (${hdr.y0 + g[0]}, ${hdr.x0 + g[2]})`
+      : a === (this.ds?.shape[0] ?? 0) * (this.ds?.shape[1] ?? 0) ? "whole scan" : `ROI y ${hdr.y0}–${hdr.y1 - 1}, x ${hdr.x0}–${hdr.x1 - 1} (${a} px)`;
+    const detail = `${this.dpSource === "max" ? "maximum of " : ""}${hdr.n} frames · ${this.dpSource === "max" ? "" : `${Math.round(hdr.total)} counts · `}${hdr.ms} ms`;
     const merged = /^p\d/.test(this.dpSource) && (this.ds?.n_poses ?? 1) > 1 && !!hdr.result;
     return { where, detail, merged };
   });
@@ -371,6 +396,11 @@ export class Viewer {
     this.vdProgress = null;
     this.vdDrag = null;
     this.dpSource = "all";
+    this.dpFixed = this.pick = this.segment = null;
+    this.parts = [];
+    this.sign = 1;
+    if (this.mode === "range") this.mode = "point";
+    this.m.reset();
     this.kUnit = defaultUnit(ds.calib, want.k ?? this.kPref);
     this.groups = Object.fromEntries((ds.overlay_groups ?? []).map((g) =>
       [g.id, g.id in this.groupPref ? this.groupPref[g.id] : g.visible !== false]));
@@ -396,6 +426,7 @@ export class Viewer {
       this.setSel({ y0, x0, y1: y0 + h, x1: x0 + w });
     }
 
+    this.restore(want);
     const first = want.layer && this.layerList.some((l) => l.id === want.layer) ? want.layer : this.layerList[0]?.id;
     const detector = this.deps.fetchDetector(ds.id, ds.sig, signal).then(
       (d) => {
@@ -412,6 +443,39 @@ export class Viewer {
       (e) => { if (gen === this.gen && !isAbort(e)) console.warn("static overlay unavailable:", e); });
     const layer = first ? this.selectLayer(first) : (this.updateHash(), Promise.resolve());
     await Promise.all([detector, overlay, layer]);
+  }
+
+  /** What a URL says beyond layer and selection. The map on top is the layer, if the URL names one. */
+  private restore(want: ViewHash): void {
+    if (want.src && this.sources.some((s) => s.value === want.src)) this.setSource(want.src);
+    if (want.dp) {
+      const [scale, cmap, lo, hi, fixed] = want.dp;
+      this.dpScale = scale;
+      this.dpCmap = cmap;
+      if (fixed) this.dpFixed = { vmin: lo, vmax: hi }; else { this.minPct = lo; this.maxPct = hi; }
+    }
+    if (want.layer && want.map && this.layerList.some((l) => l.id === want.layer))
+      this.disp[want.layer] = { cmap: want.map[0], vmin: want.map[1], vmax: want.map[2] };
+    const q = want.com?.maps[0];
+    if (q) {
+      this.quantity = q;
+      const { descan = true, highpass = 0, pose = 0 } = want.com!;
+      this.com = { descan, highpass, pose };
+    }
+    let det = want.det;
+    if (det?.kind === "combine") {
+      this.parts = det.parts.slice(0, -1);
+      this.sign = det.parts.at(-1)!.weight;
+      det = det.parts.at(-1)!.det;
+    }
+    if (det) {
+      this.tool = det.kind === "spots" ? "none" : det.kind;
+      this.det = withDetectorDefaults(det, this.centre);
+      if (det.kind === "ring" && det.a1 != null) this.segment = { a0: det.a0 ?? 0, a1: det.a1 };
+    }
+    if (!q && !det) return;
+    this.compute();
+    if (want.layer && this.virt) this.virt = { ...this.virt, shown: true };
   }
 
   /** A dataset without maps gets one: the bright-field image, or the total intensity. */
@@ -523,17 +587,19 @@ export class Viewer {
       this.drawNow("map");
       perf.record("layer.switch", performance.now() - t0);
     }
+    this.repick();
     this.updateHash();
   }
 
   /** Changes the current layer's display (cmap / vmin / vmax); `display.update` recorded. */
-  setLayerDisp(patch: Partial<LayerDisp>): void {
+  setLayerDisp(patch: Partial<LayerDisp>, done = true): void {
     const lid = this.mapLayer;
     if (!lid || !this.disp[lid]) return;
     const t0 = performance.now();
     Object.assign(this.disp[lid], patch);
     this.drawNow("map");
     perf.record("display.update", performance.now() - t0);
+    if (done) this.updateHash();
   }
 
   /** Auto contrast: the server's 0.5-99.5 % range of the layer (symmetric for symmetric layers). */
@@ -547,8 +613,12 @@ export class Viewer {
   // ================================================================ selection
 
   setMode(m: Mode): void {
+    const was = this.mode;
     this.mode = m;
     if (m !== "roi") this.roiDrag = null;
+    if (m !== "point" && this.m.profile === "map") this.m.profile = "off";
+    if (m === "range") { this.unlock(); this.sel = null; this.repick(); }
+    else if (was === "range") { this.pick = null; this.showPacbed(); }
     this.syncRoiInputs();
   }
 
@@ -559,6 +629,24 @@ export class Viewer {
     if (this.locked) this.updateHash();
     if (!same) this.requestDP();
     else this.prefetchNeighbours();
+  }
+
+  /** Mode "range": the positions with lo <= value <= hi on the map shown. */
+  setPick(lo: number, hi: number): void {
+    const L = this.mapImage, layer = this.mapLayer;
+    if (!L || !layer || !this.ds) return;
+    if (hi < lo) [lo, hi] = [hi, lo];
+    const { on, n, rect } = within(L, lo, hi);
+    this.pick = { lo, hi, layer, on, n, rect, mask: rect ? packBits(on, L.width, rect) : "" };
+    if (rect) this.requestDP();
+  }
+
+  /** Another map, or new values on it: its upper 5 % to start with, the same limits if it is the same map. */
+  private repick(): void {
+    if (this.mode !== "range" || !this.mapImage || !this.mapLayer) return;
+    const h = this.m.mapHist!, p = this.pick;
+    if (p?.layer === this.mapLayer) this.setPick(p.lo, p.hi);
+    else this.setPick(percentile(h, 95), h.hi);
   }
 
   private syncRoiInputs(): void {
@@ -618,6 +706,7 @@ export class Viewer {
   // ---------------------------------------------------------------- map pointer
 
   rsHover(p: PointerPos | null): void {
+    if (this.m.fft) { this.rsReadout = this.m.specReadout(p); return; }
     if (!p) return this.rsLeave();
     this.hoverT = performance.now();
     const q = pix(p);
@@ -645,7 +734,8 @@ export class Viewer {
   rsClick(p: PointerPos): void {
     this.roiMove = false;
     this.roiDrag = null;
-    if (!p.inside || !this.mapImage) return;
+    this.m.up();
+    if (!p.inside || !this.mapImage || this.m.fft) return;
     const q = pix(p), s = this.sel;
     if (this.fixedRoi) {                                   // click = lock here / unlock inside the locked ROI
       if (this.locked && s && q.y >= s.y0 && q.y < s.y1 && q.x >= s.x0 && q.x < s.x1) { this.unlock(); return; }
@@ -660,18 +750,22 @@ export class Viewer {
   }
 
   rsDown(p: PointerPos): void {
+    if (this.m.fft) return;
+    if (this.m.profile === "map") { this.m.down("map", p); return; }
     if (this.mode !== "roi" || !this.mapImage) return;
     if (this.roiFixed) this.roiMove = true;               // move the fixed-size ROI with the pointer
     else this.roiDrag = { a: pix(p), b: pix(p) };
   }
 
   rsMove(p: PointerPos): void {
+    if (this.m.profile === "map") { this.m.move("map", p); return; }
     if (this.mode !== "roi") return;
     if (this.roiMove) { this.locked = true; this.setSel(this.roiAt(pix(p))); }
     else if (this.roiDrag) this.roiDrag = { a: this.roiDrag.a, b: pix(p) };
   }
 
   rsUp(p: PointerPos): void {
+    if (this.m.profile === "map") { this.m.move("map", p); this.m.up(); return; }
     if (this.roiMove) { this.roiMove = false; return; }
     if (this.mode !== "roi" || !this.roiDrag || !this.ds) return;
     const { a } = this.roiDrag, b = pix(p), [H, W] = this.ds.shape;
@@ -686,13 +780,18 @@ export class Viewer {
   // ================================================================ DP requests
 
   private query(r: Rect): DpQuery {
-    const src = this.dpSource;
-    return { rect: { y0: r.y0, y1: r.y1, x0: r.x0, x1: r.x1 }, poses: src === "all" ? null : [+src.slice(1)], inpaint: this.inpaint };
+    const src = this.dpSource, q: DpQuery = { rect: { y0: r.y0, y1: r.y1, x0: r.x0, x1: r.x1 }, poses: /^p\d/.test(src) ? [+src.slice(1)] : null, inpaint: this.inpaint };
+    if (src === "max") q.reduce = "max";
+    return q;
   }
 
   requestDP(): void {
-    if (!this.sel) return;
     if (this.dpSource === "pacbed") { this.showPacbed(); return; }
+    if (this.mode === "range" && this.pick?.rect) {
+      this.socket?.requestDp({ ...this.query(this.pick.rect), mask: this.pick.mask });
+      return;
+    }
+    if (!this.sel) return;
     const t = performance.now();
     this.reqLag = this.hoverT && t - this.hoverT < 50 ? t - this.hoverT : 0;
     this.hoverT = 0;
@@ -707,14 +806,19 @@ export class Viewer {
     this.socket.prefetch(neighbours(this.sel, this.ds.shape).map((r) => this.query(r)));
   }
 
+  /** The pattern of the whole scan: the mean, or the maximum of its frames. */
   showPacbed(): void {
+    if (this.dpSource === "max" && this.ds) {
+      this.socket?.requestDp(this.query({ y0: 0, y1: this.ds.shape[0], x0: 0, x1: this.ds.shape[1] }));
+      return;
+    }
     if (!this.pacbed) return;
     this.dp = this.info = this.pacbed;
   }
 
   setSource(src: string): void {
     this.dpSource = src;
-    if (this.sel && src !== "pacbed") this.requestDP();
+    if ((this.sel || this.pick?.rect) && src !== "pacbed") this.requestDP();
     else { this.socket?.cancelDp(); this.socket?.prefetch([]); this.showPacbed(); }
   }
 
@@ -737,25 +841,28 @@ export class Viewer {
   }
 
   /** DP display (scale / cmap / min % / max %); `display.update` recorded. */
-  setDpDisplay(patch: { scale?: Scale; cmap?: string; minPct?: number; maxPct?: number }): void {
+  setDpDisplay(patch: { scale?: Scale; cmap?: string; minPct?: number; maxPct?: number; fixed?: { vmin: number; vmax: number } | null }, done = true): void {
     const t0 = performance.now();
+    if (patch.fixed !== undefined) this.dpFixed = patch.fixed;
+    if (patch.minPct != null || patch.maxPct != null) this.dpFixed = null;
     if (patch.scale) this.dpScale = patch.scale;
     if (patch.cmap) this.dpCmap = patch.cmap;
     if (patch.minPct != null) this.minPct = patch.minPct;
     if (patch.maxPct != null) this.maxPct = patch.maxPct;
     this.drawNow("dp");
     perf.record("display.update", performance.now() - t0);
+    if (done) this.updateHash();
   }
 
   // ---------------------------------------------------------------- DP pointer, keys
 
   dpHover(p: PointerPos | null): void {
-    const dp = this.dp, c = this.ds?.calib;
+    const dp = this.m.shown, c = this.ds?.calib;
     if (!p || !p.inside || !dp || !c) { this.dpReadout = ""; this.setHoverKey(null); return; }
     const q = pix(p), v = dp.image.data[q.y * dp.image.width + q.x], [cy, cx] = c.centre, K = this.k;
     const kx = (p.x - 0.5 - cx) * K.f, ky = (p.y - 0.5 - cy) * K.f;      // continuous k at the cursor
     const kr = Math.hypot(kx, ky), phi = (Math.atan2(ky, kx) * 180) / Math.PI;
-    let s = `k (${kfmt(kx, K.d)}, ${kfmt(ky, K.d)}) ${K.u}  |k| ${kr.toFixed(K.d)} ${K.u}  φ ${phi.toFixed(0)}°  ` +
+    let s = `k (${kfmt(kx, K.d)}, ${kfmt(ky, K.d)}) ${K.u}  |k| ${kr.toFixed(K.d)} ${K.u}  φ ${phi.toFixed(0)}°  ` + (c.inv_nm_per_px ? `${spacing((kr / K.f) * c.inv_nm_per_px)}  ` : "") +
       `det (${q.y}, ${q.x})  I ${fmt(v)}`;
     const vi = this.views.dp?.viewInfo();
     const key = vi ? keyAt(this.prims, p, vi, this.visible) : null;
@@ -794,6 +901,8 @@ export class Viewer {
   setTool(t: Tool): void {
     this.cal = null;
     this.dropped = null;
+    if (t === "none") { this.parts = []; this.sign = 1; }
+    else if (this.m.profile === "dp") this.m.profile = "off";
     this.tool = t;
     this.vdDrag = null;
     const preset = t.startsWith("preset:") ? this.presets[+t.slice(7)] : null;
@@ -801,7 +910,7 @@ export class Viewer {
     else if (preset) this.det = withDetectorDefaults(preset.det, this.centre);
     else if (t === "ring") {                               // default ring 80-110 px on a 512 detector, scaled
       const m = Math.min(this.sig[0], this.sig[1]), [cy, cx] = this.centre;
-      this.det = { kind: "ring", cy, cx, r0: Math.round((m * 5) / 32), r1: Math.round((m * 55) / 256) };
+      this.det = { kind: "ring", cy, cx, r0: Math.round((m * 5) / 32), r1: Math.round((m * 55) / 256), ...this.segment };
     } else this.det = null;
     this.compute();
   }
@@ -826,8 +935,39 @@ export class Viewer {
 
   /** What the tool and the quantity stand for, null while there is nothing to compute. */
   private request(change: Partial<ComRequest> = {}): Detector[] | ComRequest | null {
-    if (this.quantity === "sum") return this.det && [this.det];
+    if (this.quantity === "sum") return this.whole && [this.whole];
     return { maps: [this.quantity], region: $state.snapshot(this.det) as Detector | null, ...this.com, ...change };
+  }
+
+  /** Keeps the shape drawn and starts another one that is added (1) or subtracted (-1). */
+  addPart(sign: 1 | -1): void {
+    if (this.det && this.det.kind !== "combine") this.parts = [...this.parts, { det: this.det, weight: this.sign }];
+    if (!this.parts.length) return;
+    this.sign = sign;
+    this.det = null;
+    if (this.tool.startsWith("preset:")) this.tool = "disk";
+  }
+
+  removePart(i: number): void {
+    this.parts = this.parts.filter((_, j) => j !== i);
+    this.compute();
+  }
+
+  /** The ring from angle a0 to a1 only (degrees from kx towards ky); the whole circle: null. */
+  setSegment(s: { a0: number; a1: number } | null): void {
+    this.segment = s && s.a1 - s.a0 < 360 ? s : null;
+    if (this.det?.kind !== "ring") return;
+    const { a0: _a, a1: _b, ...ring } = this.det;
+    this.det = { ...ring, ...this.segment };
+    this.compute();
+  }
+
+  /** The inner or outer radius of the ring, from a mark on the radial profile. */
+  setRadius(i: number, r: number, done: boolean): void {
+    const d = this.det;
+    if (d?.kind !== "ring") return;
+    this.det = i ? { ...d, r1: Math.max(r, (d.r0 ?? 0) + 0.5) } : { ...d, r0: Math.min(Math.max(0, r), d.r1 - 0.5) };
+    if (done) this.compute(); else this.preview();
   }
 
   /** CoM options. `done` false: a slider still moves (previews need no new data once a map was computed). */
@@ -838,9 +978,11 @@ export class Viewer {
 
   /** Rotation / flip from detector to scan axes: a part of the calibration. */
   setRotation(values: Pick<CalibValues, "rotation_deg" | "flip">, done = true): void {
-    if (done) this.socket?.setCalib(values);
+    if (done) this.setCalib(values);
     else this.preview(values);
   }
+
+  setCalib(values: CalibValues): void { this.socket?.setCalib(values); }
 
   turned = (deg: number, by = 180): number => turned(deg, by);
 
@@ -856,7 +998,7 @@ export class Viewer {
   }
 
   applyCalib(): void {
-    if (this.cal) this.socket?.setCalib(this.cal.values());
+    if (this.cal) this.setCalib(this.cal.values());
   }
 
   /** The server's calibration changed: units, the ring's centre and the CoM on screen follow. */
@@ -876,6 +1018,7 @@ export class Viewer {
 
   vdDown(p: PointerPos): void {
     if (this.cal) { this.cal.down(p.y - 0.5, p.x - 0.5, this.views.dp?.viewInfo().px(8) ?? 0); return; }
+    if (this.m.profile === "dp") { this.m.down("dp", p); return; }
     const t = this.tool;
     if (t === "none" || t.startsWith("preset:")) return;
     const [cy, cx] = this.centre;
@@ -885,12 +1028,13 @@ export class Viewer {
 
   vdMove(p: PointerPos): void {
     if (this.cal) { this.cal.move(p.y - 0.5, p.x - 0.5); return; }
+    if (this.m.profile === "dp") { this.m.move("dp", p); return; }
     const t = this.tool, d = this.vdDrag;
     if (!d) return;
     const [cy, cx] = this.centre;
     if (t === "ring" && d.r != null) {
       const r = Math.hypot(p.y - cy - 0.5, p.x - cx - 0.5);
-      this.det = { kind: "ring", cy, cx, r0: Math.min(r, d.r), r1: Math.max(r, d.r) };
+      this.det = { kind: "ring", cy, cx, r0: Math.min(r, d.r), r1: Math.max(r, d.r), ...this.segment };
     } else if (t === "disk" && d.p) {
       this.det = { kind: "disk", cy: d.p.y - 0.5, cx: d.p.x - 0.5, r1: Math.hypot(p.y - d.p.y, p.x - d.p.x) };
     } else if (t === "rect" && d.p) {
@@ -907,6 +1051,7 @@ export class Viewer {
   vdUp(p: PointerPos | null): void {
     if (p) this.vdMove(p);
     this.cal?.up();
+    this.m.up();
     const moved = this.vdDrag?.moved;
     this.vdDrag = null;
     if (moved) this.compute();
@@ -918,6 +1063,7 @@ export class Viewer {
     const kind = (w: typeof what | null) => (Array.isArray(w) ? "sum" : w?.maps[0]);
     const over = this.live?.state === "preview" && kind(this.liveOf) === kind(what);
     this.liveOf = what;
+    this.updateHash();
     this.startVirtual(this.socket.requestVirtual(what, this.inpaint), false, over);
     this.vdProg = "starting…";
     this.vdProgress = 0;
@@ -1024,6 +1170,7 @@ export class Viewer {
     } else {
       this.vdProgress = null;
       this.vdProg = `done in ${hdr.seconds} s`;
+      if (this.mapLayer === VIRTUAL_LIVE) this.repick();
     }
     this.virt = hdr.final && (!preview || hdr.rid === v.rid) ? null : { ...v, shown: true };
   }
@@ -1050,6 +1197,14 @@ export class Viewer {
     const lid = this.layerId, meta = this.layerList.find((l) => l.id === lid);
     const v: ViewHash = { ds: ds.id, k: this.kUnit };
     if (lid && lid !== VIRTUAL_LIVE && meta?.group !== VIRTUAL_GROUP) v.layer = lid;   // session layers do not last
+    if (this.dpSource !== "all") v.src = this.dpSource;
+    const auto = this.tool.startsWith("preset:") && +this.tool.slice(7) >= ds.detectors.length && !ds.layers.length && this.quantity === "sum";
+    if (this.whole && !auto) v.det = this.quantity === "sum" ? this.whole : this.det ?? undefined;       // (the first map comes by itself)
+    if (this.quantity !== "sum") v.com = { maps: [this.quantity], ...this.com };
+    const d = v.layer ? this.disp[v.layer] : undefined, L = v.layer ? this.layers.get(v.layer) : undefined, d0 = L && defaultDisp(meta, L.range);
+    if (d && d0 && (d.cmap !== d0.cmap || d.vmin !== d0.vmin || d.vmax !== d0.vmax)) v.map = [d.cmap, d.vmin, d.vmax];
+    const f = this.dpFixed, [lo, hi] = f ? [f.vmin, f.vmax] : [this.minPct, this.maxPct];
+    if (f || this.dpScale !== DP.scale || this.dpCmap !== DP.cmap || lo !== DP.minPct || hi !== DP.maxPct) v.dp = [this.dpScale, this.dpCmap, lo, hi, !!f];
     const s = this.sel;
     if (this.locked && s) {
       v.y = s.y0; v.x = s.x0;

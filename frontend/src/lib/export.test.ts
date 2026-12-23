@@ -100,10 +100,12 @@ describe("crop and names", () => {
   const ds = { id: "scan1", name: "tilt series · 5 poses", grid: [0, 725, 23, 1023], n_poses: 5,
                calib: { centre: [255.5, 256.5], mrad_per_px: 0.44, inv_nm_per_px: 0.06, ht_kv: 20, scan_step: 0, scan_unit: "nm" } };
   const img = { data: new Float32Array(4), width: 2, height: 2 };
-  const view = (over: Partial<Record<string, unknown>>) => ({
+  const DP = { image: img, hist: null, hdr: { y0: 360, y1: 361, x0: 386, x1: 387, n: 5, total: 16638 } };
+  const view = (over: Partial<Record<string, any>>) => ({
+    m: { fft: false, show: "a", ref: null, shown: "dp" in over ? over.dp : DP }, mode: "point",
     ds, mapImage: img, mapLayer: "exx", layerMeta: { name: "εxx" }, mapName: "εxx", mapUnit: "%",
     mapDisplay: { cmap: "RdBu_r", vmin: -1, vmax: 1, scale: "linear" },
-    dp: { image: img, hist: null, hdr: { y0: 360, y1: 361, x0: 386, x1: 387, n: 5, total: 16638 } },
+    dp: DP,
     dpDisplay: { cmap: "inferno", vmin: 1, vmax: 50, scale: "log" }, dpSource: "all", inpaint: true, minPct: 50, maxPct: 99.8,
     ...over,
   }) as unknown as Viewer;

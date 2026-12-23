@@ -7,7 +7,7 @@
   import { CMAPS } from "../lib/gl/colormaps";
   import Colorbar from "../lib/gl/Colorbar.svelte";
   import ImageView from "../lib/gl/ImageView.svelte";
-  import { drawRoiDrag, drawSelection } from "../lib/overlay/draw";
+  import { drawLine, drawMask, drawRoiDrag, drawScaleBar, drawSelection, OVERLAY_COLORS } from "../lib/overlay/draw";
   import { fmt } from "../lib/units";
   import Icon from "../lib/ui/Icon.svelte";
   import NumberField from "../lib/ui/NumberField.svelte";
@@ -19,6 +19,7 @@
   import Toggle from "../lib/ui/Toggle.svelte";
   import ToolGroup from "../lib/ui/ToolGroup.svelte";
   import Toolbar from "../lib/ui/Toolbar.svelte";
+  import Contrast from "./Contrast.svelte";
   import ExportMenu from "./ExportMenu.svelte";
 
   let { v }: { v: Viewer } = $props();
@@ -44,18 +45,25 @@
       label: v.vdProgress != null ? `computing… ${v.vdProgress} %` : `${v.live?.name ?? "virtual image"} *` });
     return out;
   });
+  let displayOpen = $state(false);
   const noLayers = $derived(!layerGroups.length);
   const d = $derived(v.mapLayer ? v.disp[v.mapLayer] : undefined);
   const busy = $derived(v.vdProgress != null ? v.vdProgress : v.loadingLayer ? 40 : null);
 
   const overlay = $derived.by((): OverlayFn => {
-    const sel = v.sel, locked = v.locked, drag = v.roiDrag;
+    const sel = v.sel, locked = v.locked, drag = v.roiDrag, bars = v.m.bars, axis = v.m.fft ? v.m.specAxis : null;
+    const step = v.calib?.scan_step ?? 0, unit = v.calib?.scan_unit ?? "", pick = v.pick, shape = v.ds?.shape;
+    const line = v.m.profile === "map" ? v.m.line.map : null, width = v.m.width;
+    if (axis) return (c, vi) => { if (bars) drawScaleBar(c, vi, axis.per, axis.unit); };
     return (c, vi) => {
+      if (pick && shape) drawMask(c, vi, pick.on, shape, { 1: OVERLAY_COLORS.picked });
       if (drag) {
         const { a, b } = drag;
         drawRoiDrag(c, vi, { y0: Math.min(a.y, b.y), x0: Math.min(a.x, b.x), y1: Math.max(a.y, b.y) + 1, x1: Math.max(a.x, b.x) + 1 });
       }
       drawSelection(c, vi, sel, { locked, roi: false });
+      if (line) drawLine(c, vi, line, width);
+      if (bars) drawScaleBar(c, vi, step, unit);
     };
   });
   const cursor = $derived(v.mode === "roi" ? (v.roiFixed ? "move" : "crosshair") : "crosshair");
@@ -67,15 +75,19 @@
       <Select label="map" value="" options={[{ value: "", label: "no maps yet", disabled: true }]} disabled
               title="this dataset has no maps: compute a virtual image" />
     {:else}
-      <Select label="map" value={v.layerId ?? ""} groups={layerGroups} maxWidth="190px"
+      <Select label="map" value={v.layerId ?? ""} groups={layerGroups} maxWidth="260px"
               onchange={(id) => { void v.selectLayer(id); }} />
       {#if v.layerMeta?.group === "virtual"}
         <button type="button" class="ghost icon" aria-label="remove this virtual image" title="remove this virtual image" disabled={v.status.state !== "live"}
                 onclick={() => v.dropLayer(v.layerMeta!.id)}><Icon name="close" /></button>
       {/if}
     {/if}
-    <Popover title="colormap and display range" heading="map display" class="shrink">
+    <Popover title="colormap and display range" heading="map display" class="shrink" bind:open={displayOpen}>
       {#snippet trigger()}<span class="ell">{d ? `${d.cmap} · ${fmt(d.vmin)}…${fmt(d.vmax)}` : "display"}</span>{/snippet}
+      {#if d && displayOpen && v.m.mapHist}
+        <Contrast hist={v.m.mapHist} lo={d.vmin} hi={d.vmax} label="histogram of the map" onauto={() => v.autoRange()}
+                  onlimits={(vmin, vmax, done) => v.setLayerDisp({ vmin, vmax }, done)} />
+      {/if}
       {#if d}
         <Select label="cmap" value={d.cmap} options={cmapOptions} onchange={(c) => v.setLayerDisp({ cmap: c })} />
         <div class="row">
@@ -91,10 +103,15 @@
       {/if}
     </Popover>
     <ExportMenu {v} target="map" {overlay} visibleRect={() => view?.visibleRect() ?? null} />
-    <span class="spacer"></span>
+  </Toolbar>
+  <Toolbar label="selection">
     <Segmented label="selection mode" value={v.mode} onchange={(m) => v.setMode(m)} options={[
       { value: "point", label: "point", title: "hover = live DP, click = lock / unlock" },
-      { value: "roi", label: "ROI", title: "drag a rectangle = summed DP" }]} />
+      { value: "roi", label: "ROI", title: "drag a rectangle = summed DP" },
+      { value: "range", label: "range", title: "every position whose value on this map lies within limits = their summed DP" }]} />
+    <span class="spacer"></span>
+    <button type="button" class="ghost" aria-pressed={v.m.fft} title="spectrum (FFT) of the map: periods in the image; hover reads frequency and period"
+            onclick={() => { v.m.fft = !v.m.fft; }}>FFT</button>
   </Toolbar>
   {#if v.mode === "roi"}
     <Toolbar label="ROI">
@@ -112,8 +129,16 @@
               title="keep h × w: hover = ROI follows the cursor (live summed DP), click = lock / unlock, drag = move; arrows move (Shift ×10)" />
     </Toolbar>
   {/if}
+  {#if v.mode === "range" && v.pick && v.m.mapHist}
+    <Toolbar label="range of values" class="wrap">
+      <Contrast hist={v.m.mapHist} lo={v.pick.lo} hi={v.pick.hi} label="histogram of the map with the range" onlimits={(lo, hi) => v.setPick(lo, hi)} />
+      <NumberField label="from" width="84px" value={+v.pick.lo.toPrecision(4)} onchange={(x) => v.setPick(x, v.pick!.hi)} />
+      <NumberField label="to" width="84px" value={+v.pick.hi.toPrecision(4)} onchange={(x) => v.setPick(v.pick!.lo, x)} />
+      <span class="muted">{v.pick.n} positions</span>
+    </Toolbar>
+  {/if}
   <div class="image">
-    <ImageView bind:this={view} image={v.mapImage} display={v.mapDisplay} {overlay} {cursor}
+    <ImageView bind:this={view} image={v.m.fft ? v.m.spec : v.mapImage} display={v.m.fft ? v.m.specDisplay : v.mapDisplay} {overlay} {cursor}
                onhover={(p) => v.rsHover(p)} onclick={(p) => v.rsClick(p)} ondown={(p) => v.rsDown(p)}
                onmove={(p) => v.rsMove(p)} onup={(p) => v.rsUp(p)} oncancel={() => v.cancelDrag()} onstats={(s) => v.onStats("map", s)} />
     <ProgressBar value={busy ?? 0} active={busy != null}
@@ -121,12 +146,13 @@
     {#if noLayers && v.ds}
       <div class="empty muted">no maps yet: hover here for diffraction patterns, or draw a virtual detector on the DP</div>
     {/if}
-    {#if v.mapLayer === VIRTUAL_LIVE && v.live?.state === "preview"}
+    {#if v.m.fft}<span class="tag" title="|FFT|: mean subtracted, Hann window, log scale">spectrum</span>
+    {:else if v.mapLayer === VIRTUAL_LIVE && v.live?.state === "preview"}
       <span class="tag" title="computed on a coarse grid while the detector moves; the exact image follows on release">preview</span>
     {/if}
   </div>
   <div class="cbar-row">
-    {#if v.mapLayer}<Colorbar display={v.mapDisplay} unit={v.mapUnit} />{/if}
+    {#if v.mapLayer && !v.m.fft}<Colorbar display={v.mapDisplay} unit={v.mapUnit} />{/if}
   </div>
   <div class="readout">{v.rsReadout}</div>
 </Panel>

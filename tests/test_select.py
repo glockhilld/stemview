@@ -159,13 +159,19 @@ def test_segments_and_combinations(two):
 
 # --------------------------------------------------------------------------- spectra
 def test_spectrum_of_a_lattice(two, tmp_path, capsys):
-    y, x = np.mgrid[:60, :80]
+    y, x = np.mgrid[:60, :120]
     a = 5 + np.cos(2 * np.pi * x / 8) + 0.5 * np.cos(2 * np.pi * y / 5)
     a[3, 4] = np.nan
     ds = Dataset(two[2]); ds.calibrate(scan_step=0.05)
     s, info = headless.fft(ds, a)
-    assert info["zero"] == [30, 40] and info["unit"] == "1/nm" and s.shape == a.shape
-    top = {tuple(p) for p in np.argwhere(s > 0.25 * s.max()).tolist()}
-    assert (30, 40 + 10) in top and (30, 40 - 10) in top and (30 + 12, 40) in top and (30, 40) not in top
-    assert 10 * info["per_px"][1] == pytest.approx(1 / (8 * 0.05)) and 12 * info["per_px"][0] == pytest.approx(1 / (5 * 0.05))
-    assert headless.fft(ds, np.stack([a, a]))[0].shape == (2, 60, 80)
+    assert s.shape == (128, 128) and info == dict(zero=[64, 64], per_px=1 / (128 * 0.05), unit="1/nm")
+    rows, cols = s.copy(), s.copy()
+    rows[:, 60:69] = 0; cols[60:69] = 0                                  # off the axes: only the other wave
+    assert abs(np.argmax(rows.max(0)) - 64) == 128 / 8 and abs(abs(np.argmax(cols.max(1)) - 64) - 128 / 5) < 1
+    assert headless.fft(ds, np.stack([a, a]))[0].shape == (2, 128, 128) and s[64, 64] < 0.1 * s.max()
+    toml = tmp_path / "t.toml"
+    from stemview.config import dump_toml
+    toml.write_text(dump_toml(two[2]))
+    assert cli.main(["layer", str(toml), "n", "--fft", "-o", str(tmp_path / "f.npy")]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["fft"]["unit"] == "1/px" and np.load(tmp_path / "f.npy").shape == (16, 16)

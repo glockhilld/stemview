@@ -45,10 +45,12 @@ export interface LayerInfo {
 export interface OverlayGroup { id: string; visible: boolean }
 
 export type Detector =
-  | { kind: "ring"; cy?: number; cx?: number; r0?: number; r1: number }
+  | { kind: "ring"; cy?: number; cx?: number; r0?: number; r1: number; a0?: number; a1?: number }   // a0 to a1: a segment, degrees
   | { kind: "disk"; cy?: number; cx?: number; r1: number }
   | { kind: "rect"; y0: number; y1: number; x0: number; x1: number }
-  | { kind: "spots"; points: [number, number][]; r: number };
+  | { kind: "spots"; points: [number, number][]; r: number }
+  | { kind: "combine"; parts: DetectorPart[] };
+export interface DetectorPart { det: Exclude<Detector, { kind: "combine" }>; weight: number }
 
 /** Maps made from the centre of mass of the pattern (docs/protocol-v1.md, "Centre of mass"). */
 export type ComMap = "x" | "y" | "magnitude" | "direction" | "icom" | "dcom";
@@ -142,6 +144,8 @@ export interface DpRequest extends Rect {
   rid: number;
   poses: number[] | null;
   inpaint: boolean;
+  reduce?: "sum" | "max";
+  mask?: string;
 }
 
 export interface VirtualRequest {
