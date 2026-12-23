@@ -67,12 +67,13 @@ export function detectorText(d: Detector, c: Calib, u: KUnit): string {
   const at = (y: number, x: number) => `at k (${k(x - cx)}, ${k(y - cy)})`;
   if (d.kind === "ring") {
     const dy = d.cy ?? cy, dx = d.cx ?? cx;
-    return `ring r ${k(d.r0 ?? 0)}–${k(d.r1)} ${K.u}` + (dy !== cy || dx !== cx ? " " + at(dy, dx) : "");
+    return `ring r ${k(d.r0 ?? 0)}–${k(d.r1)} ${K.u}` + (d.a1 != null || d.a0 != null ? `, ${d.a0 ?? 0} to ${d.a1 ?? 360}°` : "") + (dy !== cy || dx !== cx ? " " + at(dy, dx) : "");
   }
   if (d.kind === "disk") return `disk r ${k(d.r1)} ${K.u} ${at(d.cy ?? cy, d.cx ?? cx)}`;
   if (d.kind === "rect")
     return `rect kx ${k(d.x0 - cx - 0.5)}…${k(d.x1 - cx - 0.5)}, ky ${k(d.y0 - cy - 0.5)}…${k(d.y1 - cy - 0.5)} ${K.u}`;
   if (d.kind === "spots") return `${d.points.length} disks, r ${k(d.r)} ${K.u}`;
+  if (d.kind === "combine") return d.parts.map((p) => `${p.weight < 0 ? "−" : "+"} ${detectorText(p.det, c, u)}`).join(" ");
   return (d as { kind: string }).kind;
 }
 

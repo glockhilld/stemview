@@ -32,13 +32,25 @@ uniform int u_mode;        // 0 linear, 1 log1p, 2 sqrt
 uniform float u_a;         // scaled vmin
 uniform float u_inv;       // 255 / (scaled vmax - scaled vmin)
 uniform vec3 u_nan;
+uniform bool u_largest;    // zoomed out: the largest of the texels under a device pixel (up to 16 x 16)
 out vec4 color;
+bool isNaN(float v) {
+  uint bits = floatBitsToUint(v);                                    // isnan() is unreliable under fast math
+  return (bits & 0x7f800000u) == 0x7f800000u && (bits & 0x007fffffu) != 0u;
+}
 void main() {
   vec2 dev = vec2(gl_FragCoord.x, u_view.y - gl_FragCoord.y);       // device px, top-down
   ivec2 ij = clamp(ivec2(floor((dev - u_off) / u_scale)), ivec2(0), u_isize - 1);
   float v = texelFetch(u_img, ij, 0).r;
-  uint bits = floatBitsToUint(v);                                    // isnan() is unreliable under fast math
-  if ((bits & 0x7f800000u) == 0x7f800000u && (bits & 0x007fffffu) != 0u) { color = vec4(u_nan, 1.0); return; }
+  if (u_largest && u_scale.x < 1.0) {
+    ivec2 a = clamp(ivec2(floor((dev - 0.5 - u_off) / u_scale)), ivec2(0), u_isize - 1);
+    ivec2 b = min(clamp(ivec2(ceil((dev + 0.5 - u_off) / u_scale)), a + 1, u_isize), a + 16);
+    for (int y = a.y; y < b.y; y++) for (int x = a.x; x < b.x; x++) {
+      float w = texelFetch(u_img, ivec2(x, y), 0).r;
+      if (isNaN(v) || w > v) v = w;
+    }
+  }
+  if (isNaN(v)) { color = vec4(u_nan, 1.0); return; }
   if (u_mode == 1) v = log(1.0 + max(v, 0.0));
   else if (u_mode == 2) v = sqrt(max(v, 0.0));
   float q = clamp(trunc((v - u_a) * u_inv), 0.0, 255.0);
@@ -52,6 +64,7 @@ export interface RenderParams {
   ky: number;
   t: Transform;           // CSS px
   display: Display;
+  largest?: boolean;      // zoomed out: the largest value under a device pixel instead of the one at its centre
 }
 
 /** Per-frame breakdown (ms) of an ImageView draw; flags say what changed (`transform`: zoom / pan / resize). */
@@ -62,7 +75,7 @@ export interface DrawStats {
 
 export interface RendererEvents { lost?(): void; restored?(): void }
 
-type Uniforms = Record<"view" | "scale" | "off" | "size" | "isize" | "mode" | "a" | "inv" | "nan" | "img" | "cmap",
+type Uniforms = Record<"view" | "scale" | "off" | "size" | "isize" | "mode" | "a" | "inv" | "nan" | "img" | "cmap" | "largest",
   WebGLUniformLocation | null>;
 
 export class ImageRenderer {
@@ -151,7 +164,7 @@ export class ImageRenderer {
     const loc = (n: string) => gl.getUniformLocation(p, "u_" + n);
     this.u = {
       view: loc("view"), scale: loc("scale"), off: loc("off"), size: loc("size"), isize: loc("isize"),
-      mode: loc("mode"), a: loc("a"), inv: loc("inv"), nan: loc("nan"), img: loc("img"), cmap: loc("cmap"),
+      mode: loc("mode"), a: loc("a"), inv: loc("inv"), nan: loc("nan"), img: loc("img"), cmap: loc("cmap"), largest: loc("largest"),
     };
     this.vao = gl.createVertexArray();                // attribute-less: corners come from gl_VertexID
     this.cmapTex = this.texture(1);
@@ -241,6 +254,7 @@ export class ImageRenderer {
       gl.uniform1i(u.mode, d.scale === "log" ? 1 : d.scale === "sqrt" ? 2 : 0);
       gl.uniform1f(u.a, a);
       gl.uniform1f(u.inv, inv);
+      gl.uniform1i(u.largest, p.largest ? 1 : 0);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.bindVertexArray(null);
     }

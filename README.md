@@ -24,6 +24,8 @@ disk and lets you explore them in a web browser:
   divergence (dCoM), with the rotation between detector and scan found from the data;
 - start without any preparation: the mean pattern, the bright-field disk in it and BF / ABF / ADF / HAADF detectors
   come from the data;
+- measure and compare: radial and line profiles, scale bars, lattice spacings, spectra of maps, a pinned pattern to
+  subtract, the pattern of every position whose value on a map lies in a range, the maximum over all frames;
 - overlay strain maps and spot-fit results (fitted disks, reference/model positions, displacement arrows)
   produced by your own analysis pipeline.
 
@@ -137,7 +139,9 @@ object on stdout (logs go to stderr) and can write the image as float32 `.npy` o
 stemview info configs/scan1.toml                      # validate; shape, detector, calibration, layers, presets
 stemview schema                                       # JSON Schema of the config format and plugin options
 stemview dp configs/scan1.toml --y 50 --x 500 -o dp.png             # one pattern (add --h / --w for an ROI sum)
-stemview layer configs/scan1.toml exx -o exx.npy                    # a real-space map
+stemview dp configs/scan1.toml --where exx 0.01 0.03 -o grains.npy   # sum over the positions with exx in this range
+stemview dp configs/scan1.toml --max -o max.png                     # largest value of any frame, pixel by pixel
+stemview layer configs/scan1.toml exx -o exx.npy                    # a real-space map (--fft: its spectrum)
 stemview virtual configs/scan1.toml --det '{"kind": "ring", "r0": 40, "r1": 90}' -o adf.png
 stemview com configs/scan1.toml --map icom --rotation auto -o icom.png        # x, y, magnitude, direction, icom, dcom
 stemview calibrate configs/scan1.toml                 # mean pattern, bright-field disk (centre, radius)
@@ -158,19 +162,24 @@ share the disk cache with `serve`. Errors exit with 1 and print `{"ok": false, "
 | Real-space map | Choose a layer: εxx / εyy / εxy / rotation, σ, mean spot residual, net counts of each spot, extra maps from the config (e.g. total counts, virtual ADF), virtual detector results |
 | | Hover = live DP at that position; click to lock, arrow keys move the locked position (Shift ×10), Esc unlocks |
 | | ROI mode: drag a rectangle = sum of all DPs inside it, or type y0 / x0 / h / w. With *fixed size* the ROI keeps its size and follows the cursor (hover = live sum, click = lock/unlock, drag = move, arrow keys move) |
+| | *Range* mode: drag two limits on the histogram of the map = the summed DP of every position between them (shown on the map) |
+| | *FFT* (`s`) shows the spectrum of the map; the readout gives frequency and period |
 | | Mouse wheel zooms, right-drag / Shift-drag pans, double-click resets the view (WebGL2: contrast and colormap changes are instant) |
-| Diffraction pattern | Source: aligned sum of all poses / a single pose / PACBED of the whole scan; Laplacian inpainting on/off; log / sqrt / linear scale; min/max percentile contrast |
+| Diffraction pattern | Source: aligned sum of all poses / a single pose / PACBED of the whole scan / *maximum of frames* (of the ROI or the whole scan, raw values: weak spots of a few grains); Laplacian inpainting on/off; log / sqrt / linear scale; min/max percentile contrast, or limits dragged on the histogram, which then hold for every pattern. Zoomed out, a screen pixel shows the largest value under it (*max* in the corner) |
 | | Overlays from analysis plugins, one toggle per group. With `spot_strain`: fitted disks (green = used in the strain fit, grey dashed = not used), background annulus, reference position + (p_ref + descan), model position × (from the local deformation at that pixel), displacement arrows (magnified by the *vectors ×* factor), spot labels, reference spots. Core: DP centre, detector mask, k axes |
 | | Hover readout of k = (kx, ky), \|k\| and azimuth relative to the DP centre (kx to the right, ky down); k unit switchable between px, mrad and 1/nm (1/nm and mrad both available when `[calib]` gives `ht_kv`; used for the k axes, info tables and detector parameters); optional k axes with ticks |
 | | Hovering a plugin primitive (e.g. a spot) highlights its row in the info table and vice versa |
 | Virtual detector | ring / disk / rect (drawn on the DP) or a preset: BF / ABF / ADF / HAADF / total from the fitted bright-field disk, or a plugin's (`spot_strain`: *strain spots*, the disks used in the strain fit). The map follows the detector while it is dragged (a coarse *preview*; sparse and uncompressed data), then the full image is computed, streamed block by block. The next detector replaces it unless you press **keep**, which adds it to the layer list; the × next to the list removes it |
+| | The ring can be limited to angles (a segment); shapes can be added to and subtracted from each other (slider button) |
+| Compare | *pin DP* (`b`) keeps a pattern as B; `v` switches between A, B and A − B (per frame) |
+| Profile | Radial (its two marks are the radii of the ring: drag them) or along a line drawn on the DP or the map, averaged over a width. The line gives length, angle and, on the DP, the spacing d; typing its true length calibrates |
 | Centre of mass | *CoM x / y*, *\|CoM\|*, *direction*, *iCoM*, *dCoM* next to the detector tools: the first map takes one pass over the data, every other one (rotation, flip, drift, high-pass) is made from it in milliseconds, also while a slider moves. The region is 1.3 × the bright-field disk, or the detector drawn; single hot and dead pixels are left out and counted |
 | Calibration | The target button puts a circle on the bright-field disk: drag it there, type the convergence semi-angle, and k is in mrad (with the voltage also in 1/nm). The values hold for the server session; *copy TOML* gives the `[calib]` table for the config |
 | First look | A dataset without maps can be hovered at once and shows the bright-field image. The info panel says what the fit of the bright-field disk found, or why there is none (beam stop, no plateau, overlapping disks); it never changes the calibration |
 | Info panel | Tables from analysis plugins. `spot_strain`: strain ± σ at the pixel, descan, per-spot net counts N, background, displacement from the reference, fit residual (> 2 px highlighted); for an ROI, mean ± standard deviation of the strain over its fitted pixels |
-| URL | The view state is kept in the URL hash: `#ds=scan1&layer=rot&y=50&x=500` opens dataset `scan1` with that pixel locked; add `&h=20&w=30` to restore a locked ROI, `&k=1/nm` for the k unit |
+| URL | The view state is kept in the URL hash: `#ds=scan1&layer=rot&y=50&x=500` opens dataset `scan1` with that pixel locked; add `&h=20&w=30` to restore a locked ROI, `&k=1/nm` for the k unit. Detector, CoM map, displays and DP source are in it as well, where they differ from the defaults |
 | Windows | The window button next to the dataset menu opens a dataset in a new browser tab, or in a new window of the desktop app; the page title names the dataset |
-| Export | The download button of each panel saves the map or DP as PNG with the displayed colormap and contrast (the whole image or the zoomed-in part, 1–8 output pixels per image pixel, with or without overlays and a colorbar; dataset, selection, display and calibration are stored in the PNG as JSON text `stemview`, e.g. `json.loads(PIL.Image.open(f).text["stemview"])`), or the values themselves as float32 `.npy` (`numpy.load`). File names say what is shown, e.g. `scan1_dp_y100-139_x300-359_pose2.png` |
+| Export | The download button of each panel copies the command that computes the same without a browser, or saves the map or DP as PNG with the displayed colormap and contrast (the whole image or the zoomed-in part, 1–8 output pixels per image pixel, with or without overlays and a colorbar; dataset, selection, display and calibration are stored in the PNG as JSON text `stemview`, e.g. `json.loads(PIL.Image.open(f).text["stemview"])`), or the values themselves as float32 `.npy` (`numpy.load`). File names say what is shown, e.g. `scan1_dp_y100-139_x300-359_pose2.png` |
 | Layout | Three columns with draggable dividers (sizes remembered), dark and light theme (`t`), help with every shortcut (`?`), performance panel with live timings (`p`). Other keys: `r` point / ROI mode, `k` k axes, `m` mask, `f` fit both views |
 | Speed | Recently shown DPs are cached in the browser, and the neighbours of a locked pixel or ROI are fetched ahead, so stepping with the arrow keys is immediate; DPs are decoded in a background worker |
 
@@ -352,7 +361,7 @@ locks, set `HDF5_USE_FILE_LOCKING=FALSE`.
 | `src/stemview/plugins/` | plugin interface and registry; `spot_strain.py` (spot-fit and strain results) |
 | `src/stemview/overlay.py` | builders for overlay primitives and info tables |
 | `src/stemview/server.py` | tornado routes and the WebSocket protocol |
-| `src/stemview/detectors.py` | virtual detectors: JSON description to weights |
+| `src/stemview/detectors.py` | virtual detectors: JSON description to weights (shapes, ring segments, combinations) |
 | `src/stemview/protocol.py` | wire-protocol version shared by server and client, JSON helper |
 | `src/stemview/errors.py` | exceptions shared by the CLI, the config loader and the server |
 | `frontend/` | web client sources (Svelte 5, TypeScript, Vite): `src/lib/` data layer, WebGL2 views, UI components, overlay drawing; `src/panels/`, `src/App.svelte` |

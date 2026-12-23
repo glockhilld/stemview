@@ -21,6 +21,8 @@
   import Toolbar from "../lib/ui/Toolbar.svelte";
   import CalibBar from "./CalibBar.svelte";
   import ComMenu from "./ComMenu.svelte";
+  import Contrast from "./Contrast.svelte";
+  import DetectorMenu from "./DetectorMenu.svelte";
   import ExportMenu from "./ExportMenu.svelte";
 
   let { v }: { v: Viewer } = $props();
@@ -35,6 +37,7 @@
   const quantities = [["sum", "sum"], ["x", "CoM x"], ["y", "CoM y"], ["magnitude", "|CoM|"], ["direction", "CoM direction"],
     ["icom", "iCoM"], ["dcom", "dCoM"]].map(([value, label]) => ({ value, label }));
   let presetsOpen = $state(false);
+  let displayOpen = $state(false);
   const groupList = $derived(v.ds?.overlay_groups ?? []);
   const groupsOn = $derived(groupList.filter((g) => v.groups[g.id] !== false).length);
   const unitOptions = $derived(v.units.map((u) => ({ value: u, label: u })));
@@ -44,7 +47,9 @@
     const o = {
       sig: v.sig, centre: v.centre, prims: v.prims, vectorScale: v.vectorScale, hoverKey: v.hoverKey,
       visible: (g: string) => groups[g] !== false,
-      mask: v.showMask ? v.mask : null, axes: v.showAxes ? { factor: v.k.f, unit: v.k.u } : null, det: v.det,
+      mask: v.showMask ? v.mask : null, axes: v.showAxes ? { factor: v.k.f, unit: v.k.u } : null, det: v.quantity === "sum" ? v.whole : v.det,
+      line: v.m.profile === "dp" && v.m.line.dp ? { line: v.m.line.dp, width: v.m.width } : null,
+      bar: v.m.bars && v.k.u !== "px" ? { per: v.k.f, unit: v.k.u } : null,
       circle: v.cal ? { ...v.cal.circle } : null,
     };
     return (c, vi) => drawDPOverlay(c, vi, o);
@@ -59,8 +64,13 @@
             disabled={!!v.ds && !v.ds.inpaint}
             title={v.ds && !v.ds.inpaint ? "this dataset has no inpainting matrix" : "inpaint masked detector pixels"} />
     <span class="spacer"></span>
-    <Popover title="DP display: scale, colormap, contrast" heading="DP display" align="end" class="shrink">
-      {#snippet trigger()}<span class="ell">{v.dpScale} · {v.dpCmap} · {v.minPct}–{v.maxPct} %</span>{/snippet}
+    <Popover title="DP display: scale, colormap, contrast" heading="DP display" align="end" class="shrink" bind:open={displayOpen}>
+      {#snippet trigger()}<span class="ell">{v.dpScale} · {v.dpCmap} · {v.dpFixed ? "fixed" : `${v.minPct}–${v.maxPct} %`}</span>{/snippet}
+      {#if displayOpen && v.m.shown && !v.m.diffDisplay}
+        <Contrast hist={v.m.shown.hist} lo={v.dpDisplay.vmin} hi={v.dpDisplay.vmax} label="histogram of the pattern"
+                  onlimits={(vmin, vmax, done) => v.setDpDisplay({ fixed: { vmin, vmax } }, done)} onauto={() => v.setDpDisplay({ fixed: null })} />
+        {#if v.dpFixed}<button type="button" class="ghost" onclick={() => v.setDpDisplay({ fixed: null })}>same limits for every pattern · back to percentiles</button>{/if}
+      {/if}
       <Segmented label="scale" value={v.dpScale} onchange={(s: Scale) => v.setDpDisplay({ scale: s })} options={[
         { value: "log", label: "log" }, { value: "sqrt", label: "sqrt" }, { value: "linear", label: "linear" }]} />
       <Select label="cmap" value={v.dpCmap} options={cmapOptions} onchange={(c) => v.setDpDisplay({ cmap: c })} />
@@ -85,6 +95,7 @@
       {/each}
       <Toggle label="k axes" checked={v.showAxes} onchange={(on) => { v.showAxes = on; }}
               title="k axes through the DP centre (kx → right, ky → down, detector frame)" />
+      <Toggle label="scale bars" checked={v.m.bars} onchange={(on) => { v.m.bars = on; }} title="on both views and in exported pictures, where the scale is known" />
       <NumberField label="vectors ×" value={v.vectorScale} min={0} step={1}
                    title="vectors (arrows) are drawn magnified by this factor; 0 hides them"
                    onchange={(x) => { v.vectorScale = Math.max(0, x); }} />
@@ -99,8 +110,8 @@
   </Toolbar>
   {#if v.cal}<CalibBar {v} cal={v.cal} />{/if}
   <div class="image">
-    <ImageView bind:this={view} image={v.dp?.image ?? null} display={v.dpDisplay} {overlay}
-               cursor={v.cal ? "move" : v.tool === "none" ? "crosshair" : "cell"}
+    <ImageView bind:this={view} image={v.m.shown?.image ?? null} display={v.dpDisplay} {overlay} largest
+               cursor={v.cal ? "move" : v.m.profile === "dp" ? "crosshair" : v.tool === "none" ? "crosshair" : "cell"}
                onhover={(p) => v.dpHover(p)} ondown={(p) => v.vdDown(p)} onmove={(p) => v.vdMove(p)}
                onup={(p) => v.vdUp(p)} onclick={() => v.vdUp(null)} oncancel={() => v.cancelDrag()} onstats={(s) => v.onStats("dp", s)} />
   </div>
@@ -122,6 +133,7 @@
         {/each}
       </Popover>
     {/if}
+    {#if v.tool !== "none" && v.quantity === "sum"}<DetectorMenu {v} />{/if}
   </Toolbar>
   <Toolbar label="quantity">
     <Select ariaLabel="quantity" title="what is computed from the detector's pixels: their sum, or the centre of mass of the pattern in them (without a detector: in a little more than the bright-field disk)"

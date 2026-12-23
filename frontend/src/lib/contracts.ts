@@ -62,7 +62,11 @@ export interface VirtualFrame { hdr: VirtualHeader; images: Float32Array[] }   /
 export type SocketState = "connecting" | "live" | "retrying" | "mismatch" | "closed";
 export interface SocketStatus { state: SocketState; message?: string; server?: HelloHeader }
 
-export interface DpQuery { rect: Rect; poses: number[] | null; inpaint: boolean }
+export interface DpQuery {
+  rect: Rect; poses: number[] | null; inpaint: boolean;
+  reduce?: "max";                                // per pixel the largest value of a frame instead of the sum
+  mask?: string;                                 // positions of the rect to use, packed bits as base64 (lib/profile.ts packBits)
+}
 
 export interface SocketHandlers {
   status(s: SocketStatus): void;
@@ -100,8 +104,15 @@ export interface DatasetSocket {
   close(): void;                                // detaches handlers first: no callbacks after close()
 }
 
-/** lib/hash.ts — the URL hash (#ds=..&layer=..&k=..&y=..&x=..&h=..&w=..). */
-export interface ViewHash { ds?: string; layer?: string; k?: KUnit; y?: number; x?: number; h?: number; w?: number }
+/** lib/hash.ts — the URL hash (#ds=..&layer=..&k=..&y=..&x=..&h=..&w=.. and what differs from the defaults). */
+export interface ViewHash {
+  ds?: string; layer?: string; k?: KUnit; y?: number; x?: number; h?: number; w?: number;
+  det?: Detector;                                // virtual detector, or region of a CoM map
+  com?: ComRequest;                              // the CoM map (its region: det)
+  map?: [cmap: string, lo: number, hi: number];  // display of the layer
+  dp?: [scale: Scale, cmap: string, lo: number, hi: number, fixed: boolean];   // of the pattern: percentiles, or values if fixed
+  src?: string;                                  // DP source other than all poses
+}
 export interface HashModule {
   readHash(): ViewHash;
   writeHash(v: ViewHash): void;                  // history.replaceState, no navigation, omits undefined
@@ -143,7 +154,10 @@ export interface Display { cmap: string; vmin: number; vmax: number; scale: Scal
 
 /** What overlay code needs: the overlay context is already transformed so that image pixel (i, j) covers
  *  [j, j+1] x [i, i+1]; px(n) converts n CSS pixels to image units (line widths, marker sizes). */
-export interface ViewInfo { scale: number; px(n: number): number; width: number; height: number }
+export interface ViewInfo {
+  scale: number; px(n: number): number; width: number; height: number;
+  visible: { x0: number; y0: number; x1: number; y1: number };                // the part of the image inside the view
+}
 export type OverlayFn = (ctx: CanvasRenderingContext2D, v: ViewInfo) => void;
 
 /** Image coordinates (continuous) of a pointer event, `inside` = within the image. */
@@ -157,6 +171,7 @@ export interface ImageViewProps {
   overlay?: OverlayFn;
   overlayVersion?: number;                       // bump to redraw the overlay only
   cursor?: string;                               // CSS cursor
+  largest?: boolean;                             // zoomed out, a screen pixel shows the largest value under it (default: one)
   onhover?: (p: PointerPos | null) => void;     // null = left the view
   ondown?: (p: PointerPos, e: PointerEvent) => void;
   onmove?: (p: PointerPos, e: PointerEvent) => void;   // while the left button is down

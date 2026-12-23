@@ -26,13 +26,14 @@
   }
 
   let {
-    image, display, overlay, overlayVersion = 0, cursor = "crosshair",
+    image, display, overlay, overlayVersion = 0, cursor = "crosshair", largest = false,
     onhover, ondown, onmove, onup, onclick, ondrawn, syncTiming = false, onstats, oncancel,
   }: Props = $props();
 
   let glCanvas: HTMLCanvasElement;
   let ovCanvas: HTMLCanvasElement;
   let message = $state<string | null>(null);
+  let reduced = $state(false);          // `largest` is at work: say so
 
   // Plain (non-reactive) render state: nothing below should trigger Svelte updates.
   let r: ImageRenderer | null = null;
@@ -94,7 +95,7 @@
    *  props), so that an input's result is drawn when its handler returns. */
   export function flush(): void { frame(); }
   /** Current ViewInfo (for hit testing outside the overlay callback, e.g. DrawModule.keyAt). */
-  export function viewInfo(): ViewInfo { return makeViewInfo(t, imgW, imgH); }
+  export function viewInfo(): ViewInfo { return makeViewInfo(t, imgW, imgH, cssW, cssH); }
   /** The part of the image inside the view, in whole image pixels (end-exclusive), or null without an image. */
   export function visibleRect(): { x0: number; y0: number; x1: number; y1: number } | null {
     if (!imgW || !imgH || !cssW || !cssH) return null;
@@ -145,7 +146,9 @@
     const kx = devW / cssW, ky = devH / cssH;
     if (dirtyGL) {
       const a = performance.now();
-      r.render({ width: devW, height: devH, kx, ky, t, display: disp }, syncTiming);
+      r.render({ width: devW, height: devH, kx, ky, t, display: disp, largest }, syncTiming);
+      const less = largest && !!cur && t.scale * kx < 1;
+      if (less !== reduced) reduced = less;
       stats.gl = performance.now() - a;
       dirtyGL = false;
     }
@@ -158,7 +161,7 @@
         ctx.setTransform(...deviceMatrix(t, kx, ky));
         ctx.imageSmoothingEnabled = false;
         try {
-          overlay(ctx, makeViewInfo(t, imgW, imgH));
+          overlay(ctx, viewInfo());
         } catch (e) {
           console.error("overlay:", e);
         }
@@ -328,6 +331,7 @@
   <canvas class="gl" bind:this={glCanvas}></canvas>
   <canvas class="ov" bind:this={ovCanvas} style:cursor></canvas>
   {#if message}<div class="msg" role="alert">{message}</div>{/if}
+  {#if reduced && image}<span class="reduced" title="zoomed out: a screen pixel shows the largest of the values under it, so that sharp spots stay visible; readouts and exports use the values themselves">max</span>{/if}
 </div>
 
 <style>
@@ -350,6 +354,7 @@
     display: block;
   }
   .ov { touch-action: none; }
+  .reduced { position: absolute; right: 6px; bottom: 4px; font: 10px/1.2 system-ui, sans-serif; color: #fff; opacity: .55; cursor: help; }
   .msg {
     position: absolute;
     inset: auto 12px 12px 12px;

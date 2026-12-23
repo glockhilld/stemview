@@ -35,6 +35,19 @@ describe("parseHash / formatHash", () => {
   });
 });
 
+describe("the whole view", () => {
+  it("round-trips detector, CoM map, displays and source; nonsense is ignored", () => {
+    const v: ViewHash = {
+      ds: "d", src: "p1", det: { kind: "ring", cy: 1.5, cx: 2, r0: 3, r1: 4, a0: -45, a1: 45 }, com: { maps: ["icom"], descan: true, highpass: 20, pose: 0 },
+      map: ["viridis", -0.01, 0.02], dp: ["log", "magma", 0, 1234, true],
+    };
+    expect(parseHash(formatHash(v))).toEqual(v);
+    expect(formatHash({ map: ["gray", 1 / 3, 1e-9] })).toContain("0.333333");
+    expect(parseHash("#src=/etc&det={&com=[]&map=[1,2,3]&dp=[\"log\",\"x\",null,1]")).toEqual({});
+    expect(parseHash('#det={"kind":"what"}&com={"maps":[]}&map=null&dp=3')).toEqual({});
+  });
+});
+
 describe("readHash / writeHash", () => {
   it("writes with replaceState (no navigation, no history entry, no hashchange) and reads back", () => {
     const spy = vi.spyOn(history, "replaceState");

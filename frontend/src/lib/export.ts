@@ -65,7 +65,7 @@ export async function renderPng(img: ImageData2D, d: Display, o: PngOptions = {}
   ctx.drawImage(src, 0, 0, W, H);
   if (o.overlay) {
     const k = Math.max(1, Math.round(Math.min(W, H) / 500));             // line widths grow with the output
-    const vi: ViewInfo = { scale: s, px: (n: number) => (n * k) / s, width: img.width, height: img.height };
+    const vi: ViewInfo = { scale: s, px: (n: number) => (n * k) / s, width: img.width, height: img.height, visible: c };
     ctx.save();
     ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
     ctx.setTransform(s, 0, 0, s, -c.x0 * s, -c.y0 * s);

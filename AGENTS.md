@@ -15,7 +15,7 @@ stemview info CONFIG ...           # + per dataset: id, shape [ny, nx], sig [sy,
 stemview info scan.h5              # CONFIG may be a data file everywhere; reader options: --source scan=256,256
 stemview init scan.mib -o scan.toml    # write the config of a data file (then add calibration, masks, maps)
 stemview schema                    # JSON Schema: config format v1, plugin options, detector kinds
-stemview dp CONFIG --y Y --x X [--h H --w W] [--pose K ...] [--no-inpaint] [-o OUT.npy|OUT.png]
+stemview dp CONFIG [--y Y --x X [--h H --w W]] [--where LAYER LO HI] [--max] [--pose K ...] [--no-inpaint] [-o OUT.npy|OUT.png]
 stemview layer CONFIG LAYER [-o OUT.npy|OUT.png]
 stemview virtual CONFIG --det '{"kind": "ring", "r0": 40, "r1": 90}' [--det ...] [-o OUT.npy|OUT.png]
 stemview com CONFIG [--map x|y|magnitude|direction|icom|dcom ...] [--rotation DEG|auto] [-o OUT.npy|OUT.png]
@@ -33,7 +33,11 @@ Recipes:
 | "N frames, and nothing says how they form a scan" | pick one of the shapes in the message with the user: `--source scan=NY,NX`, `--source flyback=1` |
 | Which keys may a config have? | `stemview schema` → `.config`, `.plugins.<type>`; commented examples in `examples/` |
 | Look at a diffraction pattern | `stemview dp CONFIG --y 50 --x 500 -o dp.png`, then open `dp.png` |
-| Sum of a region (ROI) | add `--h 20 --w 30` (rectangle from `(y, x)`); the whole scan = PACBED |
+| Sum of a region (ROI) | add `--h 20 --w 30` (rectangle from `(y, x)`); without `--y --x` the whole scan = PACBED |
+| Pattern of the grains / phase with a given value | `stemview dp CONFIG --where exx 0.01 0.03 -o dp.npy` (positions with lo <= layer <= hi) |
+| Weak spots that few frames have | `stemview dp CONFIG --max -o max.png` (largest single-frame value per pixel, raw) |
+| Periods in a map | `--fft` with `layer`, `virtual`, `com`; `.fft` has `zero`, `per_px`, `unit` |
+| DPC signal of a segmented detector | `--det '{"kind": "combine", "parts": [{"det": {"kind": "ring", "r0": 5, "r1": 20, "a0": -45, "a1": 45}}, {"det": {"kind": "ring", "r0": 5, "r1": 20, "a0": 135, "a1": 225}, "weight": -1}]}'` |
 | Numbers, not pictures | `-o out.npy` (float32, `numpy.load`); the JSON always has `stats` (min, max, mean, sum, nan) |
 | Strain / spot-fit values at a pixel | `stemview dp ...` → `.result.tables` (same tables as the info panel) |
 | Virtual BF / ADF image | `stemview virtual CONFIG --det '{"kind": "disk", "r1": 10}' -o bf.png` |
@@ -142,6 +146,8 @@ No linter is configured; match the surrounding style (line length ≤ 120, compa
   `frontend/package.json` (+ lock), `uv.lock`, the examples in `docs/protocol-v1.md`.
 - **Release** = tag `vX.Y.Z` + GitHub release with the wheel and sdist from `uv build` attached. The wheel URL
   in `AGENT_SETUP.md` and the README's Install section names the version: update both in the release commit.
+- What the client can compute from images it has (profiles, histograms, spectra, differences) needs no request; the
+  same for scripts lives in `headless.py` / `render.py` (`spectrum` equals `frontend/src/lib/fft.ts`).
 - New reader / plugin: implement the protocol in `readers/base.py` / `plugins/base.py`, register the entry point
   in `pyproject.toml`, run `uv sync` (entry points are read from the installed metadata), check a reader with
   `stemview.readers.testing`.

@@ -62,9 +62,10 @@ export function pointerPos(t: Transform, sx: number, sy: number, w: number, h: n
 }
 
 /** ViewInfo for overlay code: `px(n)` = n CSS pixels in image units; width / height = image size. */
-export function viewInfo(t: Transform, imgW: number, imgH: number): ViewInfo {
-  const scale = t.scale;
-  return { scale, px: (n: number) => n / scale, width: imgW, height: imgH };
+export function viewInfo(t: Transform, imgW: number, imgH: number, viewW = Infinity, viewH = Infinity): ViewInfo {
+  const scale = t.scale, a = toImage(t, 0, 0), b = toImage(t, viewW, viewH);
+  return { scale, px: (n: number) => n / scale, width: imgW, height: imgH, visible: {
+    x0: Math.max(0, viewW < Infinity ? a.x : 0), y0: Math.max(0, viewH < Infinity ? a.y : 0), x1: Math.min(imgW, b.x), y1: Math.min(imgH, b.y) } };
 }
 
 /** Canvas2D transform (a, b, c, d, e, f) that maps image units to device pixels of a canvas whose backing

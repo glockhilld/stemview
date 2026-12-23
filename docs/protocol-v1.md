@@ -132,7 +132,7 @@ Client messages are JSON text frames.
 |---|---|---|
 | client → | `hello` | `{"op": "hello", "protocol": 1, "accept": ["u2"]}`; optional, but a client that sends it learns about a mismatch early. `accept` (optional) lists the DP value types the client decodes besides `f4` |
 | ← server | `hello` | `{"op": "hello", "protocol": 1, "version": "0.4.0", "accept": ["u2"], "calib": {...}}` (the accepted types it may send; the calibration as in the dataset meta, which a client may have changed since); on a protocol mismatch the server sends `error` instead and closes with code 4001 |
-| client → | `dp` | `{"op": "dp", "rid", "y0", "y1", "x0", "x1", "poses": null \| [k, ...], "inpaint": bool}` (grid rectangle, end-exclusive; clipped to the grid) |
+| client → | `dp` | `{"op": "dp", "rid", "y0", "y1", "x0", "x1", "poses": null \| [k, ...], "inpaint": bool, "reduce"?, "mask"?}` (grid rectangle, end-exclusive; clipped to the grid). `"reduce": "max"`: per pixel the largest value of any single frame, raw, instead of the sum. `"mask"`: only the positions whose bit is set: base64 of one bit per position of the rectangle, row by row, the first in the highest bit (`numpy.packbits`); the rectangle must then lie inside the grid |
 | ← server | `dp` | header `{"op": "dp", "rid", "y0", "y1", "x0", "x1", "n", "total", "max", "ms", "enc", "nnz"?, "dtype", "result"}`; payload `enc = "sparse"`: `nnz` u32 flat indices then `nnz` values; `"dense"`: `sy*sx` values. Values are `dtype` `"f4"` (float32) or, for a client that accepted it, `"u2"` (uint16): only when every value is a whole number in 0–65535 (DPs without inpainting), so decoding is exact either way. A missing `dtype` means `f4` |
 | client → | `virtual` | `{"op": "virtual", "rid", "det": {...}}` or `"dets": [{...}, ...]` (1–8 detectors, one image each) or `"com": {...}` (below), `"inpaint": bool`, `"preview"?`, `"keep"?`. A new request cancels the running one. `"keep": false`: no session layer is made of the images (default: one each) |
 | ← server | `virtual` | progress frames `{"op": "virtual", "rid", "k": K, "done", "total", "final": false, "shape": [ny, nx], "ranges": [[lo, hi], ...], "names": [...], "display": [{"cmap", "symmetric", "unit", "range"}, ...]}` + `K*ny*nx` f32 (rows below `done` are not computed yet); one final frame with `"final": true`, `"layers": [id, ...]` (not with `keep: false`), `"seconds"` and the finished images |
@@ -147,11 +147,13 @@ Client messages are JSON text frames.
 
 `result` in a `dp` reply: for a single grid pixel the merged `point()` results of all plugins, for a larger
 rectangle the merged `region()` results; `null` when no plugin has anything to say (for a rectangle the client
-then shows "ROI: values per pixel only").
+then shows "ROI: values per pixel only"), and with a `mask`.
 
-Detectors (`det`): `{"kind": "ring", "cy"?, "cx"?, "r0"?, "r1"}`, `{"kind": "disk", "cy"?, "cx"?, "r1"}` (centre
+Detectors (`det`): `{"kind": "ring", "cy"?, "cx"?, "r0"?, "r1", "a0"?, "a1"?}` (from angle `a0` to `a1` in degrees from x
+towards y; default the whole circle), `{"kind": "disk", "cy"?, "cx"?, "r1"}` (centre
 defaults to `calib.centre`, `r0` to 0), `{"kind": "rect", "y0", "y1", "x0", "x1"}`, `{"kind": "spots",
-"points": [[y, x], ...], "r"}`; all in detector px.
+"points": [[y, x], ...], "r"}`; all in detector px. `{"kind": "combine", "parts": [{"det": {...}, "weight": 1}, ...]}` is the
+weighted sum of up to 16 of them (weight 1 by default, −1 subtracts); not as the region of a CoM map.
 
 ### Centre of mass
 

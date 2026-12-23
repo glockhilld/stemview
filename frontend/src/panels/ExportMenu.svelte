@@ -8,7 +8,7 @@
   import Popover from "../lib/ui/Popover.svelte";
   import Segmented from "../lib/ui/Segmented.svelte";
   import Toggle from "../lib/ui/Toggle.svelte";
-  import { type ExportTarget, exportSubject } from "../exporting";
+  import { command, type ExportTarget, exportSubject } from "../exporting";
   import type { Viewer } from "../state.svelte";
 
   interface Props {
@@ -30,6 +30,11 @@
 
   const crop = $derived.by(() => { void open; return visibleOnly ? visibleRect() : null; });
   const subject = $derived(open ? exportSubject(v, target, crop) : null);
+  const cli = $derived(open ? command(v, target) : null);
+  async function copy() {
+    await navigator.clipboard.writeText(cli!);
+    message = "copied; CONFIG stands for the config or data file";
+  }
   const size = $derived.by(() => {
     if (!subject) return "";
     const s = +scale, w = (crop ? crop.x1 - crop.x0 : subject.image.width) * s;
@@ -82,6 +87,7 @@
               title="PNG with the view's colormap and contrast; settings and calibration are stored in the file">PNG</button>
       <button type="button" disabled={busy} onclick={data}
               title="the values themselves (float32, shape height × width), for numpy.load">data .npy</button>
+      {#if cli}<button type="button" class="ghost" onclick={copy} title={`the command that computes the same without a browser:\n${cli}`}>copy command</button>{/if}
     </div>
     {#if message}<div class="msg muted">{message}</div>{/if}
   {:else}

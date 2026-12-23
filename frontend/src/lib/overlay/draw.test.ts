@@ -3,12 +3,12 @@ import type { DrawModule, ViewInfo } from "../contracts";
 import type { Prim } from "../protocol";
 import * as drawModule from "./draw";
 import {
-  OVERLAY_STYLE, drawCentre, drawDetector, drawKAxes, drawPrims, drawSelection, kAxisTicks, keyAt, maskRGBA,
+  OVERLAY_STYLE, drawCentre, drawDetector, drawKAxes, drawLine, drawScaleBar, drawPrims, drawSelection, kAxisTicks, keyAt, maskRGBA,
   sameKey, visiblePrims, withDetectorDefaults,
 } from "./draw";
 
 // ViewInfo of a view at `scale` device px per image px (devicePixelRatio 1).
-const view = (scale: number): ViewInfo => ({ scale, px: (n) => n / scale, width: 200, height: 200 });
+const view = (scale: number): ViewInfo => ({ scale, px: (n) => n / scale, width: 200, height: 200, visible: { x0: 0, y0: 0, x1: 200, y1: 200 } });
 
 type Call = [string, ...unknown[]];
 /** A CanvasRenderingContext2D stand-in that records method calls and property writes. */
@@ -172,5 +172,35 @@ describe("drawing", () => {
   test("mask colours", () => {
     expect(Array.from(maskRGBA(new Uint8Array([0, 1, 2]), 3))).toEqual(
       [0, 0, 0, 0, 255, 60, 60, 150, 60, 140, 255, 70]);
+  });
+});
+
+describe("measuring", () => {
+  test("a segment of a ring; parts of a combination in two colours", () => {
+    const { ctx, calls } = mockCtx();
+    const ring = { kind: "ring" as const, cy: 10, cx: 20, r0: 5, r1: 9 };
+    drawDetector(ctx, view(1), { ...ring, a0: -45, a1: 45 });
+    expect(named(calls, "arc").map((c) => c.slice(1, 6))).toEqual([[20.5, 10.5, 9, -Math.PI / 4, Math.PI / 4], [20.5, 10.5, 5, Math.PI / 4, -Math.PI / 4]]);
+    calls.length = 0;
+    drawDetector(ctx, view(1), { kind: "combine", parts: [{ det: ring, weight: 1 }, { det: { ...ring, r1: 7 }, weight: -1 }] });
+    expect(new Set(named(calls, "=strokeStyle").map((c) => c[1])).size).toBe(2);
+    expect(named(calls, "stroke")).toHaveLength(2);
+  });
+
+  test("scale bar: a round length in the visible corner, none without a scale", () => {
+    const { ctx, calls } = mockCtx();
+    const v = { ...view(2), visible: { x0: 50, y0: 20, x1: 110, y1: 80 } };
+    drawScaleBar(ctx, v, 0.5, "nm");                                       // 60 px = 30 nm wide: 5 nm = 10 px
+    expect(named(calls, "fillRect")).toEqual([["fillRect", 55, 73, 10, 2]]);
+    expect(named(calls, "fillText")[0][1]).toBe("5 nm");
+    calls.length = 0;
+    drawScaleBar(ctx, v, 0, "nm");
+    expect(calls).toEqual([]);
+  });
+
+  test("line with its width", () => {
+    const { ctx, calls } = mockCtx();
+    drawLine(ctx, view(1), { y0: 0, x0: 0, y1: 0, x1: 10 }, 4);
+    expect(named(calls, "lineTo").at(-1)).toEqual(["lineTo", 10, 2]);
   });
 });

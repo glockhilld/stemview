@@ -1,9 +1,10 @@
-<!-- Info panel: position of the shown DP (grid, pose-0 scan / ROI extent, frames, counts, server ms, locked) and
+<!-- Info panel: measuring (MeasurePanel.svelte), position of the shown DP (grid, pose-0 scan / ROI extent, frames, counts, server ms, locked) and
      the result tables of the dataset's analysis (rows and DP primitives highlight each other by key). -->
 <script lang="ts">
   import type { Viewer } from "../state.svelte";
   import InfoTables from "../lib/ui/InfoTables.svelte";
   import Panel from "../lib/ui/Panel.svelte";
+  import MeasurePanel from "./MeasurePanel.svelte";
 
   let { v }: { v: Viewer } = $props();
   const pos = $derived(v.position);
@@ -16,6 +17,7 @@
     {#if pos.detail}<br>{pos.detail}{#if v.locked}{" · "}<span class="hi">locked</span>{/if}{/if}
     {#if pos.merged}<br><span class="muted">overlay and tables: analysis of the merged data</span>{/if}
   </div>
+  <MeasurePanel {v} />
   {#if v.roiNote}<div class="note">ROI: values per pixel only</div>{/if}
   {#if v.ds && v.tables.length}
     <div class="tables">
