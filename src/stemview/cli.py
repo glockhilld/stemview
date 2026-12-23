@@ -242,7 +242,8 @@ def cmd_init(a) -> int:
 def _open(a):
     from . import headless
 
-    return headless.open_dataset(a.config, a.dataset, source_options(a.source))
+    a.ds = headless.open_dataset(a.config, a.dataset, source_options(a.source))
+    return a.ds
 
 
 def _finish(a, img, info, each=None, then=None, **defaults) -> int:
@@ -251,6 +252,9 @@ def _finish(a, img, info, each=None, then=None, **defaults) -> int:
     from . import headless
 
     info = dict(ok=True, **info)
+    if getattr(a, "fft", False):
+        img, info["fft"] = headless.fft(a.ds, img)
+        each, defaults = None, dict(scale="log")
     if a.output:
         render = dict(defaults, percentile=tuple(a.percentile), zoom=a.zoom)
         render.update({k: v for k, v in (("cmap", a.cmap), ("scale", a.scale)) if v is not None})
@@ -267,7 +271,13 @@ def _finish(a, img, info, each=None, then=None, **defaults) -> int:
 def cmd_dp(a) -> int:
     from . import headless
 
-    img, info = headless.dp(_open(a), a.y, a.x, a.h, a.w, a.pose, not a.no_inpaint)
+    where = None
+    if a.where:
+        try:
+            where = (a.where[0], float(a.where[1]), float(a.where[2]))
+        except ValueError:
+            raise ConfigError(f"--where {' '.join(a.where)}: expected LAYER LO HI, e.g. exx 0.01 0.03") from None
+    img, info = headless.dp(_open(a), a.y, a.x, a.h, a.w, a.pose, not a.no_inpaint, where, a.max)
     return _finish(a, img, info, scale="sqrt")
 
 
@@ -354,6 +364,11 @@ def _rotation_args(p, what):
                         "angle that makes the CoM field curl-free (180 deg more is as good)")
     p.add_argument("--flip", action=argparse.BooleanOptionalAction, default=None,
                    help="the detector's y axis is mirrored, applied before the rotation")
+
+
+def _fft_arg(p):
+    p.add_argument("--fft", action="store_true", help="write the spectrum |FFT| of the map(s) instead (mean subtracted, "
+                                                      "Hann window); the JSON's \"fft\" has its axes")
 
 
 def _output_args(p, what):
@@ -451,10 +466,14 @@ def build_parser() -> argparse.ArgumentParser:
                        "Diffraction pattern at grid pixel (Y, X), or summed over the H x W rectangle starting "
                        "there, as the client shows it (poses aligned and summed, inpainted). Prints JSON: "
                        "statistics and the plugins' result for that pixel or region.")
-    dp.add_argument("--y", type=int, required=True, help="grid row (0-based)")
-    dp.add_argument("--x", type=int, required=True, help="grid column (0-based)")
-    dp.add_argument("--h", type=int, default=1, help="rows to sum (default: 1)")
-    dp.add_argument("--w", type=int, default=1, help="columns to sum (default: 1)")
+    dp.add_argument("--y", type=int, help="grid row (0-based); without --y and --x: the whole scan")
+    dp.add_argument("--x", type=int, help="grid column (0-based)")
+    dp.add_argument("--h", type=int, help="rows to sum (default: 1)")
+    dp.add_argument("--w", type=int, help="columns to sum (default: 1)")
+    dp.add_argument("--where", nargs=3, metavar=("LAYER", "LO", "HI"),
+                    help="only positions where LO <= layer <= HI (ids as for `layer`)")
+    dp.add_argument("--max", action="store_true",
+                    help="per pixel the largest value of any single raw frame, instead of the sum: shows weak spots of few grains")
     dp.add_argument("--pose", type=int, nargs="+", metavar="K", help="only these poses (default: all, summed)")
     dp.add_argument("--no-inpaint", action="store_true", help="raw counts: no inpainting of masked pixels")
     _output_args(dp, "the pattern")
@@ -462,6 +481,7 @@ def build_parser() -> argparse.ArgumentParser:
     lp = _query_parser(sub, "layer", cmd_layer, "a real-space map of a dataset (JSON, .npy, .png)",
                        "A real-space layer (ids: \"layers\" of `stemview info CONFIG`). Prints JSON statistics.")
     lp.add_argument("layer", metavar="LAYER", help="layer id")
+    _fft_arg(lp)
     _output_args(lp, "the map")
 
     vp = _query_parser(sub, "virtual", cmd_virtual, "virtual images of 1-8 detectors (JSON, .npy, .png)",
@@ -471,6 +491,7 @@ def build_parser() -> argparse.ArgumentParser:
                          'rect, spots; see `stemview schema`), or the name of a preset: a plugin\'s, or BF, ABF, ADF, HAADF, '
                          'total (see `calibrate`); repeat for several')
     _virtual_args(vp)
+    _fft_arg(vp)
     _output_args(vp, "the image(s); several detectors: one .npy stack (K, ny, nx), or OUT_0.png, OUT_1.png, ...")
 
     mp = _query_parser(sub, "com", cmd_com, "centre of mass: vector maps, iCoM, dCoM (JSON, .npy, .png)",
@@ -488,6 +509,7 @@ def build_parser() -> argparse.ArgumentParser:
                                                                             "scan px")
     mp.add_argument("--pose", type=int, default=0, metavar="K", help="which pose (default: 0; they are never summed)")
     _virtual_args(mp)
+    _fft_arg(mp)
     _output_args(mp, "the map(s); several: one .npy stack (K, ny, nx), or OUT_0.png, OUT_1.png, ...")
 
     cp = _query_parser(sub, "calibrate", cmd_calibrate, "mean pattern and bright-field disk (JSON, .npy, .png)",

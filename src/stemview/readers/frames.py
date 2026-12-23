@@ -14,7 +14,8 @@ from pathlib import Path
 import numba
 import numpy as np
 
-from ..core.kernels import KERNEL_LOCK, SUM_FRAMES, dense_sum, dense_sum_serial, dense_virtual, scan_frames, spans
+from ..core.kernels import (KERNEL_LOCK, SUM_FRAMES, dense_max, dense_sum, dense_sum_serial, dense_virtual, scan_frames,
+                            spans)
 
 __all__ = ["FrameReader", "map_frames"]
 
@@ -103,7 +104,24 @@ class FrameReader:
                 a = e
 
     def sum_frames(self, y0, y1, x0, x1):
-        f = self._frames(y0, y1, x0, x1).ravel()
+        return self._sum(self._frames(y0, y1, x0, x1).ravel())
+
+    def combine_frames(self, pick, y0, x0, op="sum"):
+        f = self._frames(y0, y0 + pick.shape[0], x0, x0 + pick.shape[1])[pick]
+        if op == "sum":
+            return self._sum(f)
+        f = f[f >= 0]
+        if not len(f):
+            return np.zeros(self.n_sig), 0
+        top = np.full(self.n_sig, -np.inf)
+        for part, buf, first, stride, swap in self._blocks(f):
+            acc = np.full((min(numba.get_num_threads(), len(f[part])), self.n_sig), -np.inf)
+            with KERNEL_LOCK:
+                dense_max(buf, first, stride, f[part], swap, acc)
+            np.maximum(top, acc.max(0), out=top)
+        return np.where(top == -np.inf, np.nan, top), len(f)             # (NaN in every frame)
+
+    def _sum(self, f):
         f = f[f >= 0]
         total = np.zeros(self.n_sig, np.float64)
         if not len(f):

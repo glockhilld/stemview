@@ -11,7 +11,7 @@ REST (a trailing slash is optional on every route)
   GET /api/v1/datasets/<id>/overlay          -> [prim, ...] static overlay primitives of all plugins
 WebSocket /api/v1/datasets/<id>/ws           (same-origin browsers, the Tauri shell, and clients without Origin)
   client -> {"op": "hello", "protocol", "accept": ["u2"]?}  -> hello (+ accepted DP dtypes), or error + close 4001
-  client -> {"op": "dp", "rid", "y0", "y1", "x0", "x1", "poses": null|[k..], "inpaint": bool}
+  client -> {"op": "dp", "rid", "y0", "y1", "x0", "x1", "poses": null|[k..], "inpaint": bool, "reduce"?, "mask"?}
   client -> {"op": "virtual", "rid", "det": {...} | "dets": [{...}, ...] | "com": {...}, "inpaint": bool, "preview"?,
             "keep"?}   (latest request wins)
   client -> {"op": "cancel"} | {"op": "keep", "rid", "image"} | {"op": "drop", "rid", "layer"}
@@ -23,6 +23,7 @@ address, --allow-host names): a DNS-rebinding page cannot pass it, whatever its 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import math
@@ -276,9 +277,21 @@ class WS(HostCheck, tornado.websocket.WebSocketHandler):
         y0 = int(np.clip(req["y0"], 0, ny - 1)); x0 = int(np.clip(req["x0"], 0, nx - 1))
         y1 = int(np.clip(req.get("y1", y0 + 1), y0 + 1, ny)); x1 = int(np.clip(req.get("x1", x0 + 1), x0 + 1, nx))
         poses = req.get("poses")
+        inpaint, op, pick = req.get("inpaint", True), req.get("reduce", "sum"), None
+        if "mask" in req:                         # one bit per position of the rectangle as given, row by row
+            shape = (req["y1"] - req["y0"], req["x1"] - req["x0"])
+            if shape != (y1 - y0, x1 - x0):
+                raise ValueError("a mask needs a rectangle inside the grid")
+            bits = np.frombuffer(base64.b64decode(req["mask"], validate=True), np.uint8)
+            if len(bits) != -(-shape[0] * shape[1] // 8):
+                raise ValueError(f"mask: {len(bits)} bytes for {shape[0]} x {shape[1]} positions")
+            pick = np.unpackbits(bits, count=shape[0] * shape[1]).reshape(shape).astype(bool)
+        elif op != "sum":
+            pick = np.ones((y1 - y0, x1 - x0), bool)
         t0 = time.perf_counter()
-        dp = self.loop.run_in_executor(DP_POOL, ds.dp, y0, y1, x0, x1, poses, req.get("inpaint", True))
-        res = self.loop.run_in_executor(DP_POOL, ds.result, y0, y1, x0, x1)       # in parallel
+        dp = self.loop.run_in_executor(DP_POOL, *((ds.dp, y0, y1, x0, x1, poses, inpaint) if pick is None else
+                                                  (ds.dp_where, pick, y0, x0, poses, inpaint, op)))
+        res = asyncio.sleep(0) if "mask" in req else self.loop.run_in_executor(DP_POOL, ds.result, y0, y1, x0, x1)
         img, n = await dp
         res = await res
         flat = img.ravel()

@@ -42,6 +42,16 @@ def lut(cmap: str) -> np.ndarray:
     return np.stack([np.interp(t, np.arange(len(a)), a[:, c]) for c in range(3)], 1).round().astype(np.uint8)
 
 
+def spectrum(a) -> np.ndarray:
+    """|FFT| of a 2D map (float32, same shape), zero frequency at [ny // 2, nx // 2]: pixel (i, j) is the frequency
+    (i - ny // 2) / ny, (j - nx // 2) / nx per map pixel. Mean subtracted, Hann window; NaN counts as the mean."""
+    a = np.asarray(a, np.float64)
+    ok = np.isfinite(a)
+    a = np.where(ok, a - (a[ok].mean() if ok.any() else 0), 0)
+    wy, wx = (np.sin(np.pi * (np.arange(n) + 0.5) / n) ** 2 for n in a.shape)
+    return np.abs(np.fft.fftshift(np.fft.fft2(a * wy[:, None] * wx))).astype(np.float32)
+
+
 def auto_zoom(shape, target=256, most=64) -> int:
     """Integer factor that brings the shorter side of a small image to about `target` px (1 for large images)."""
     return int(np.clip(-(-target // max(min(shape), 1)), 1, most))

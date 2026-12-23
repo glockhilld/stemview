@@ -290,6 +290,11 @@ class Dataset:
         """Sum over the grid rectangle and the poses of inpainted, frame-0 aligned frames: (float32 (sy, sx), n)."""
         return self.stack.dp(gy0, gy1, gx0, gx1, poses, inpaint)
 
+    def dp_where(self, pick, gy0=0, gx0=0, poses=None, inpaint=True, op="sum"):
+        """dp() over the grid positions marked in the bool array `pick` (its corner at (gy0, gx0)); op="max": the largest
+        value of any single frame per pixel, raw: weak spots of a few grains stand out."""
+        return self.stack.dp_where(pick, gy0, gx0, poses, inpaint, op)
+
     def effective_weight(self, weight, inpaint=True):
         """Frame-0 detector weight -> effective weight (n_sig,) float64 on the raw data of a pose without DP
         offset (poses with an offset use the weight moved into their frame, see Stack.pose_weights)."""
