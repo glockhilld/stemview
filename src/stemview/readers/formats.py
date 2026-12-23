@@ -59,7 +59,7 @@ def open_frames(location: str, *, scan=None, skip_frames: int = 0, flyback: int 
     nav, rule = scan_shape(data["count"], scan, fmt.get("scan"), path.name, skip_frames, flyback)
     r = FrameReader(nav, fmt["sig"], **data, skip=skip_frames, flyback=flyback, files=[path])
     r.metadata = dict(format=fmt["format"], file=str(path), dtype=str(np.dtype(fmt["dtype"])), frames=r.count,
-                      scan_from=rule)
+                      scan_from=rule, calib=fmt.get("calib") or {})
     return r
 
 
@@ -161,25 +161,59 @@ def _mib(path, head: bytes) -> dict:
         try:
             if "ScanX" in v and "ScanY" in v:
                 scan = (int(v["ScanY"]), int(v["ScanX"])), f"header {hdr.name}"
-            elif int(v.get("Frames per Trigger (Number)", 1)) > 1:
-                nx = int(v["Frames per Trigger (Number)"])
-                scan = (int(v["Frames in Acquisition (Number)"]) // nx, nx), f"header {hdr.name}"
+            else:                                                    # one trigger per row, unless one started them all
+                n, nx = (int(v.get(f"Frames {k} (Number)", 1)) for k in ("in Acquisition", "per Trigger"))
+                scan = ((n // nx, nx), f"header {hdr.name}") if 1 < nx < n else None
         except (KeyError, ValueError):
             log.warning("%s: no scan shape in it", hdr)
     return dict(format="mib", dtype=f">u{int(kind[1:]) // 8}", sig=(height, width), offset=size, gap=size, scan=scan)
 
 
 def _empad(path) -> dict:
-    """EMPAD: the scan is in the .xml next to it, under one of two scan modes, or in the file name."""
-    n, scan, xml = path.stat().st_size // EMPAD_FRAME, None, path.with_suffix(".xml")
-    if xml.is_file():
+    """EMPAD: the .xml of the acquisition has the scan, under one of two scan modes, the voltage and the field of view."""
+    n, scan, calib = path.stat().st_size // EMPAD_FRAME, None, {}
+    xml, root = _empad_xml(path)
+    if root is not None:
         try:
-            root = ElementTree.parse(xml).getroot()
             for mode in ("search", "acquire"):                       # acquire wins if both fit
                 for e in root.iterfind(f"scan_parameters[@mode='{mode}']"):
                     shape = int(e.findtext("scan_resolution_y")), int(e.findtext("scan_resolution_x"))
                     if scan is None or math.prod(shape) == n:
                         scan = shape, f"header {xml.name}"
-        except (ElementTree.ParseError, TypeError, ValueError):
+        except (TypeError, ValueError):
             log.warning("%s: no scan shape in it", xml)
-    return dict(format="empad", dtype="<f4", sig=(128, 128), gap=2 * 128 * 4, scan=scan)
+
+        def number(name):
+            try:
+                v = float(root.findtext(f"iom_measurements/{name}", ""))
+            except ValueError:
+                return 0.0
+            return v if math.isfinite(v) and v > 0 else 0.0
+        if number("high_voltage"):
+            calib["ht_kv"] = number("high_voltage") / 1e3
+        if scan and math.prod(scan[0]) == n:                         # the field of view, m, is that of this scan
+            dy, dx = (number(f"full_scan_field_of_view/{a}") / k * 1e9 for a, k in zip("yx", scan[0]))
+            if dx and abs(dy - dx) < 0.01 * dx:
+                calib.update(scan_step=float(f"{dx:.6g}"), scan_unit="nm")
+    return dict(format="empad", dtype="<f4", sig=(128, 128), gap=2 * 128 * 4, scan=scan, calib=calib)
+
+
+def _empad_xml(path):
+    """(path, root) of the .xml that belongs to a .raw: of the same name, or one beside it (named after the acquisition)
+    that names this file as its raw_file; (None, None) if there is none."""
+    try:
+        beside = sorted(p for p in path.parent.iterdir() if p.suffix.lower() == ".xml")[:64]
+    except OSError:
+        beside = []
+    own = path.with_suffix(".xml")
+    for xml in [own] * own.is_file() + [p for p in beside if p != own]:
+        try:
+            root = ElementTree.parse(xml).getroot()
+        except (ElementTree.ParseError, OSError, ValueError):
+            if xml == own:
+                log.warning("%s: not readable", xml)
+            continue
+        raw = root.find("raw_file")
+        if xml == own or (raw is not None and (raw.get("filename") or "").replace("\\", "/").rsplit("/", 1)[-1] == path.name):
+            return xml, root
+    return None, None
